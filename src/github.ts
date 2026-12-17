@@ -18,6 +18,9 @@ export interface PullRequest {
   deletions: number;
   fileCount: number;
   viewedCount: number;
+  baseRef: string;
+  headRef: string;
+  headRepo: string | null;
 }
 
 export interface PullRequestPage {
@@ -52,13 +55,17 @@ interface PrNode {
   viewerDidAuthor: boolean;
   author: { login: string } | null;
   repository: { nameWithOwner: string };
+  baseRefName: string;
+  headRefName: string;
+  headRepository: { nameWithOwner: string } | null;
   files?: FilePage | null;
 }
 
 const MINE = "(author:@me OR assignee:@me)";
 const PR_FIELDS = `
   id number title url isDraft merged updatedAt mergedAt additions deletions changedFiles
-  viewerDidAuthor author { login } repository { nameWithOwner }`;
+  viewerDidAuthor author { login } repository { nameWithOwner }
+  baseRefName headRefName headRepository { nameWithOwner }`;
 const FILE_PAGE = "pageInfo { hasNextPage endCursor } nodes { path viewerViewedState }";
 
 const graphql = <T>(query: string, variables: Record<string, unknown> = {}) =>
@@ -97,6 +104,9 @@ async function toPullRequest(node: PrNode): Promise<PullRequest> {
     deletions: node.deletions,
     fileCount: node.changedFiles,
     viewedCount: files.filter((f) => f.viewerViewedState === "VIEWED").length,
+    baseRef: node.baseRefName,
+    headRef: node.headRefName,
+    headRepo: node.headRepository?.nameWithOwner ?? null,
   };
 }
 

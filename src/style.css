@@ -322,7 +322,11 @@ p {
   white-space: nowrap;
 }
 
-.row + .row {
+.row + .row,
+.row + .stack,
+.stack + .row,
+.stack + .stack,
+.stack .row + .row {
   border-top: 1px solid light-dark(#edf0f4, #262b33);
 }
 
@@ -381,6 +385,77 @@ p {
 
 .row-age {
   width: 36px;
+}
+
+/* Stacks */
+
+.stack {
+  position: relative;
+  isolation: isolate;
+}
+
+.stack-toggle {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  width: 20px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stack-toggle .chevron {
+  width: 14px;
+  height: 14px;
+}
+
+.stack-toggle:hover .chevron {
+  color: var(--text);
+}
+
+.stack-root,
+.row.dependent {
+  position: relative;
+}
+
+.row.dependent {
+  padding-left: 46px;
+}
+
+.row.dependent .row-ref {
+  width: 144px;
+}
+
+.stack.expanded .stack-root::before,
+.row.dependent::before,
+.row.dependent::after {
+  content: "";
+  position: absolute;
+  left: 27px;
+  width: 1px;
+  background: var(--line);
+}
+
+.stack.expanded .stack-root::before {
+  top: 29px;
+  bottom: 0;
+}
+
+.row.dependent::before {
+  top: -1px;
+  bottom: 0;
+}
+
+.row.dependent:last-child::before {
+  bottom: 50%;
+}
+
+.row.dependent::after {
+  top: 50%;
+  width: 13px;
+  height: 1px;
 }
 
 .more {
