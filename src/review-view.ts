@@ -1,0 +1,423 @@
+import type { Input } from "./add-patch.ts";
+import { type FileDiff, type Hunk, hunkHeader, parseDiff } from "./diff.ts";
+import { h, svg } from "./dom.ts";
+import {
+  type PullRequest,
+  type ReviewData,
+  fetchReview,
+  openOnGitHub,
+  postSuggestion,
+  setViewed,
+} from "./github.ts";
+import {
+  type SessionRead,
+  isSkipped,
+  isViewed,
+  restoreDecisions,
+  reviewFiles,
+  viewedHunkKeys,
+} from "./review-session.ts";
+import { saveHunks, savedHunks } from "./store.ts";
+import { newSideLines, suggestionFor } from "./suggestion.ts";
+import { createTerminal } from "./terminal.ts";
+import { type TreeDir, buildTree, treeOrder } from "./tree.ts";
+
+const CHEVRON = `<path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
+const CHECK = `<path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+const KIND_MARKS: Record<FileDiff["kind"], string> = {
+  added: "+",
+  deleted: "−",
+  renamed: "→",
+  binary: "•",
+  modified: "•",
+};
+
+export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
+  const treePane = h("nav", { class: "tree", "aria-label": "Files" });
+  const fileBar = h("header", { class: "file-bar" });
+  const hunkPane = h("div", { class: "hunk" }, h("p", { class: "empty" }, "Loading diff…"));
+  hunkPane.tabIndex = -1;
+  const terminal = createTerminal((text) => send({ kind: "line", text }), scrollHunk);
+
+  const element = h(
+    "div",
+    { class: "review" },
+    h(
+      "header",
+      { class: "bar", "data-tauri-drag-region": "" },
+      h(
+        "button",
+        { class: "back", type: "button", title: "Back to pull requests (⌘[)", "aria-label": "Back to pull requests", onclick: close },
+        svg("0 0 16 16", `<path d="M10 3.5L5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`, "icon"),
+      ),
+      h("h1", { "data-tauri-drag-region": "", title: pr.title }, pr.title),
+      h("span", { class: "bar-ref", "data-tauri-drag-region": "" }, `${pr.repo} #${pr.number}`),
+      h(
+        "button",
+        { class: "link", type: "button", title: pr.url, onclick: () => void openOnGitHub(pr.url) },
+        "Open PR in GitHub",
+      ),
+    ),
+    h(
+      "div",
+      { class: "panes" },
+      treePane,
+      h("div", { class: "main" }, h("section", { class: "diff", "aria-label": "Current hunk" }, fileBar, hunkPane), terminal.element),
+    ),
+  );
+
+  let data: ReviewData;
+  let files: FileDiff[] = [];
+  let tree: TreeDir<FileDiff>;
+  let current: FileDiff | undefined;
+  let currentHunk = 0;
+  let reading: SessionRead["kind"] | undefined;
+  let session: Generator<SessionRead, void, Input>;
+  let closed = false;
+  const collapsed = new Set<string>();
+  /** What GitHub was last told about each file. */
+  const synced = new Map<string, boolean>();
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener("keydown", onKey);
+    if (current) settle(current);
+    onClose();
+  }
+
+  function scrollHunk(e: KeyboardEvent): boolean {
+    const page = hunkPane.clientHeight - 60;
+    const by = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, " ": e.shiftKey ? -page : page }[e.key];
+    if (by === undefined) return false;
+    hunkPane.scrollBy({ top: by });
+    return true;
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.metaKey && e.key === "[") {
+      close();
+    } else if (element.classList.contains("paging")) {
+      if (e.key === "q" || e.key === "Escape") closePager();
+      else if (!scrollHunk(e)) return;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function openPager() {
+    element.classList.add("paging");
+    hunkPane.focus();
+  }
+
+  function closePager() {
+    element.classList.remove("paging");
+    terminal.focus();
+  }
+
+  /** Marks a file viewed on GitHub once every hunk is, and unmarks it once one is declined. */
+  function settle(file: FileDiff) {
+    const viewed = isViewed(file);
+    const wasViewed = synced.get(file.path) ?? false;
+    if (wasViewed ? !isSkipped(file) : !viewed) return;
+    synced.set(file.path, viewed);
+    pr.viewedCount += viewed ? 1 : -1;
+    setViewed(pr, file.path, viewed).catch((e) => {
+      synced.set(file.path, wasViewed);
+      pr.viewedCount += viewed ? -1 : 1;
+      terminal.print(`GitHub did not mark ${file.path} ${viewed ? "viewed" : "unviewed"}: ${e}`, "error");
+      renderTree();
+    });
+  }
+
+  function send(input: Input) {
+    advance(session.next(input));
+  }
+
+  function advance(step: IteratorResult<SessionRead, void>) {
+    if (closed) return;
+    if (step.done) return close();
+    const read = step.value;
+    reading = read.kind;
+    if (read.kind === "done") {
+      const left = files.filter((f) => !isViewed(f)).length;
+      terminal.print(
+        left ? `${files.length - left} of ${files.length} files viewed.` : `All ${files.length} files viewed.`,
+        "note",
+      );
+      showFinished(left);
+      terminal.ask("Press enter to go back to your pull requests. ");
+    } else if (read.kind === "edit") {
+      editHunk(read.hunk);
+    } else {
+      terminal.ask(read.prompt);
+    }
+    renderTree();
+  }
+
+  function jump(path: string) {
+    terminal.interrupt();
+    send({ kind: "jump", path });
+  }
+
+  function renderFileBar(file: FileDiff, index: number) {
+    const slash = file.path.lastIndexOf("/") + 1;
+    const strip = h("div", { class: "strip" });
+    if (file.hunks.length > 1) {
+      file.hunks.forEach((hunk, i) => {
+        strip.append(
+          h("button", {
+            class: `tick ${hunk.use}${i === index ? " here" : ""}`,
+            type: "button",
+            title: `Go to hunk ${i + 1}`,
+            "aria-label": `Go to hunk ${i + 1}`,
+            onclick: () => {
+              if (reading === "command") terminal.submit(`g${i + 1}`);
+              else if (reading === "goto") terminal.submit(String(i + 1));
+            },
+          }),
+        );
+      });
+    }
+    fileBar.replaceChildren(
+      h(
+        "h2",
+        { title: file.path },
+        file.kind === "renamed" && h("span", { class: "dim" }, `${file.oldPath} → `),
+        h("span", { class: "dim" }, file.path.slice(0, slash)),
+        file.path.slice(slash),
+      ),
+      strip,
+      h("span", { class: "position" }, `${index + 1} of ${file.hunks.length || 1}`),
+    );
+  }
+
+  function renderHunkBody(file: FileDiff, hunk: Hunk | undefined) {
+    hunkPane.scrollTop = 0;
+    if (!hunk || hunk.isModeChange) {
+      const message = hunk
+        ? hunk.lines.join("\n")
+        : file.kind === "binary"
+          ? "Binary file. Open the PR in GitHub to see it."
+          : file.kind === "renamed"
+            ? `Renamed from ${file.oldPath} with no other changes.`
+            : "Empty file.";
+      hunkPane.replaceChildren(h("p", { class: "empty" }, message));
+      return;
+    }
+    const rows = document.createDocumentFragment();
+    rows.append(h("div", { class: "line range" }, h("i"), h("i"), h("code", {}, hunkHeader(hunk))));
+    let oldLine = hunk.oldStart;
+    let newLine = hunk.newStart;
+    for (const line of hunk.lines) {
+      const marker = line[0];
+      const kind = marker === "+" ? "add" : marker === "-" ? "del" : marker === "\\" ? "meta" : "same";
+      rows.append(
+        h(
+          "div",
+          { class: `line ${kind}` },
+          h("i", {}, kind === "del" || kind === "same" ? String(oldLine++) : ""),
+          h("i", {}, kind === "add" || kind === "same" ? String(newLine++) : ""),
+          h("code", { "data-marker": kind === "meta" ? "" : marker }, line.slice(1)),
+        ),
+      );
+    }
+    hunkPane.replaceChildren(rows);
+  }
+
+  function showFinished(left: number) {
+    current = undefined;
+    fileBar.replaceChildren();
+    hunkPane.replaceChildren(
+      h(
+        "p",
+        { class: "empty" },
+        left
+          ? `You have been through every file. ${left} ${left === 1 ? "is" : "are"} still unviewed; pick one in the tree to go back to it.`
+          : "Every file is viewed.",
+      ),
+    );
+  }
+
+  function editHunk(hunk: Hunk) {
+    const original = newSideLines(hunk);
+    const finish = (applied: boolean) => {
+      renderHunkBody(current!, hunk);
+      send({ kind: "edited", applied });
+    };
+    if (!original.length) {
+      terminal.print("This hunk leaves no lines to suggest an edit to.", "error");
+      return finish(false);
+    }
+    const editor = h("textarea", { "aria-label": "Edited hunk" });
+    editor.value = original.join("\n");
+    editor.spellcheck = false;
+    const post = h("button", { class: "primary", type: "button", onclick: () => void submit() }, "Post suggestion");
+    const submit = async () => {
+      const suggestion = suggestionFor(hunk, editor.value);
+      if (!suggestion) {
+        terminal.print("Nothing changed, so nothing was posted.", "note");
+        return finish(false);
+      }
+      post.disabled = true;
+      try {
+        const url = await postSuggestion(pr, data.head, current!.path, suggestion);
+        terminal.print(`Posted ${url}`, "note");
+        if (!closed) finish(true);
+      } catch (e) {
+        post.disabled = false;
+        terminal.print(`GitHub did not accept the suggestion: ${e}`, "error");
+      }
+    };
+    editor.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") finish(false);
+      else if (e.metaKey && e.key === "Enter") void submit();
+      else return;
+      e.preventDefault();
+    });
+    hunkPane.replaceChildren(
+      h(
+        "div",
+        { class: "editor" },
+        editor,
+        h(
+          "div",
+          { class: "editor-actions" },
+          h("span", { class: "dim" }, "Posts publicly on the PR as a suggested change."),
+          h("button", { class: "toggle", type: "button", onclick: () => finish(false) }, "Cancel"),
+          post,
+        ),
+      ),
+    );
+    editor.focus();
+  }
+
+  function treeFile(name: string, file: FileDiff, depth: number): HTMLElement {
+    const viewed = isViewed(file);
+    const seen = file.hunks.filter((hunk) => hunk.use === "use").length;
+    const changedSince = data.viewed.get(file.path) === "DISMISSED" && !viewed;
+    const row = h(
+      "button",
+      {
+        class: `tree-row file${viewed ? " viewed" : ""}`,
+        type: "button",
+        title: changedSince ? `${file.path}\nChanged since you viewed it` : file.path,
+        "aria-current": file === current ? "true" : undefined,
+        onclick: () => jump(file.path),
+      },
+      h("span", { class: `mark ${file.kind}`, title: file.kind }, KIND_MARKS[file.kind]),
+      h("span", { class: "tree-name" }, name),
+      viewed
+        ? svg("0 0 16 16", CHECK, "icon check")
+        : seen > 0
+          ? h("span", { class: "tree-count" }, `${seen}/${file.hunks.length}`)
+          : changedSince && h("span", { class: "tree-count" }, "changed"),
+    );
+    row.style.setProperty("--depth", String(depth));
+    return row;
+  }
+
+  function treeRows(dir: TreeDir<FileDiff>, depth: number): HTMLElement[] {
+    return [
+      ...dir.dirs.flatMap((child) => {
+        const isCollapsed = collapsed.has(child.path);
+        const row = h(
+          "button",
+          {
+            class: "tree-row dir",
+            type: "button",
+            title: child.path,
+            "aria-expanded": String(!isCollapsed),
+            onclick: () => {
+              if (isCollapsed) collapsed.delete(child.path);
+              else collapsed.add(child.path);
+              renderTree();
+              terminal.focus({ scroll: false });
+            },
+          },
+          svg("0 0 16 16", CHEVRON, "chevron"),
+          h("span", { class: "tree-name" }, child.name),
+        );
+        row.style.setProperty("--depth", String(depth));
+        return isCollapsed ? [row] : [row, ...treeRows(child, depth + 1)];
+      }),
+      ...dir.files.map(({ name, file }) => treeFile(name, file, depth)),
+    ];
+  }
+
+  function renderTree() {
+    const viewed = files.filter(isViewed).length;
+    const scroll = treePane.scrollTop;
+    treePane.replaceChildren(
+      h("p", { class: "tree-summary" }, `${viewed} of ${files.length} viewed`),
+      ...treeRows(tree, 0),
+    );
+    treePane.scrollTop = scroll;
+    treePane.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  }
+
+  async function load() {
+    try {
+      data = await fetchReview(pr);
+      if (closed) return;
+      tree = buildTree(parseDiff(data.diff));
+      files = treeOrder(tree);
+    } catch (e) {
+      hunkPane.replaceChildren(
+        h(
+          "div",
+          { class: "notice", role: "alert" },
+          h("p", {}, String(e)),
+          h("button", { class: "toggle", type: "button", onclick: () => void load() }, "Try again"),
+        ),
+      );
+      return;
+    }
+    for (const file of files) {
+      const viewedState = data.viewed.get(file.path) ?? "UNVIEWED";
+      synced.set(file.path, viewedState === "VIEWED");
+      restoreDecisions(file, viewedState, savedHunks(pr.id, file.path));
+      if (isViewed(file)) settle(file);
+    }
+    session = reviewFiles(files, {
+      fileHeader(file) {
+        current = file;
+        for (const path of collapsed) if (file.path.startsWith(path)) collapsed.delete(path);
+        for (const line of file.header) terminal.print(line, "header");
+        if (!file.hunks.length) {
+          renderFileBar(file, 0);
+          renderHunkBody(file, undefined);
+        }
+      },
+      hunk(file, index, usePager) {
+        currentHunk = index;
+        const hunk = file.hunks[index]!;
+        renderFileBar(file, index);
+        renderHunkBody(file, hunk);
+        if (hunk.isModeChange) for (const line of hunk.lines) terminal.print(line, "header");
+        else terminal.print(hunkHeader(hunk), "range");
+        if (usePager) openPager();
+      },
+      text: (line) => terminal.print(line),
+      error: (line) => terminal.print(line, "error"),
+      decided(file) {
+        saveHunks(pr.id, file.path, viewedHunkKeys(file));
+        renderFileBar(file, currentHunk);
+      },
+      left: settle,
+    });
+    advance(session.next());
+  }
+
+  window.addEventListener("keydown", onKey);
+  element.addEventListener("mouseup", (e) => {
+    const onControl = (e.target as Element).closest("button, textarea, input");
+    const inPager = element.classList.contains("paging");
+    if (!onControl && !inPager && !getSelection()?.toString()) terminal.focus({ scroll: false });
+  });
+  void load();
+  return element;
+}

@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Input } from "../src/add-patch.ts";
+import { type FileDiff, parseDiff, splitHunk } from "../src/diff.ts";
+import {
+  type SessionRead,
+  isViewed,
+  restoreDecisions,
+  reviewFiles,
+  viewedHunkKeys,
+} from "../src/review-session.ts";
+import { suggestionFor } from "../src/suggestion.ts";
+import { buildTree, treeOrder } from "../src/tree.ts";
+
+const modified = (path: string, ...hunks: string[]) =>
+  `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n${hunks.join("\n")}\n`;
+const ONE = "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c";
+const TWO = "@@ -20,3 +20,3 @@ fn x() {\n d\n-e\n+E\n f";
+const DOUBLE = "@@ -1,5 +1,5 @@\n a\n-b\n+B\n c\n-d\n+D\n e";
+
+/** Feeds answers until they run out and returns the prompt left waiting. */
+function play(files: FileDiff[], answers: (string | Input)[]) {
+  const left: string[] = [];
+  const session = reviewFiles(files, {
+    fileHeader() {},
+    hunk() {},
+    text() {},
+    error() {},
+    decided() {},
+    left: (file) => void left.push(file.path),
+  });
+  let step = session.next();
+  for (const answer of answers) {
+    step = session.next(typeof answer === "string" ? { kind: "line", text: answer } : answer);
+  }
+  return { read: step.value as SessionRead | undefined, done: step.done, left };
+}
+
+test("parses the header forms GitHub sends", () => {
+  const files = parseDiff(
+    [
+      "diff --git a/img.png b/img.png\nindex 1..2 100644\nBinary files a/img.png and b/img.png differ",
+      "diff --git a/old name.ts b/new name.ts\nsimilarity index 100%\nrename from old name.ts\nrename to new name.ts",
+      "diff --git a/empty b/empty\nnew file mode 100644\nindex 0000000..e69de29",
+      "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755",
+      'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"\nindex 1..2 100644\n--- "a/caf\\303\\251.txt"\n+++ "b/caf\\303\\251.txt"\n@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file',
+      "diff --git a/sql b/sql\nindex 1..2 100644\n--- a/sql\n+++ b/sql\n@@ -1,2 +1,2 @@\n--- a comment\n+++ b comment\n x",
+    ].join("\n") + "\n",
+  );
+  assert.deepEqual(
+    files.map((f) => [f.path, f.oldPath, f.kind, f.hunks.length]),
+    [
+      ["img.png", "img.png", "binary", 0],
+      ["new name.ts", "old name.ts", "renamed", 0],
+      ["empty", "empty", "added", 0],
+      ["run.sh", "run.sh", "modified", 1],
+      ["café.txt", "café.txt", "modified", 1],
+      ["sql", "sql", "modified", 1],
+    ],
+  );
+});
+
+test("the tree joins lone directories and lists directories before files", () => {
+  const files = ["z.ts", "a/b/c/two.ts", "a/b/c/one.ts", "src/x.ts", "src/lib/y.ts"].map((path) => ({ path }));
+  const tree = buildTree(files);
+  assert.deepEqual(tree.dirs.map((d) => d.name), ["a/b/c", "src"]);
+  assert.deepEqual(
+    treeOrder(tree).map((f) => f.path),
+    ["a/b/c/one.ts", "a/b/c/two.ts", "src/lib/y.ts", "src/x.ts", "z.ts"],
+  );
+});
+
+test("a file is viewed only when every hunk is accepted", () => {
+  const files = parseDiff(modified("a", ONE, TWO) + modified("b", ONE));
+  const { read, left } = play(files, ["y", "n", "y"]);
+  assert.equal(read?.kind, "done");
+  assert.deepEqual(left, ["a", "b"]);
+  assert.deepEqual(files.map(isViewed), [false, true]);
+});
+
+test("viewed files are skipped, and jumping to one holds it open", () => {
+  const files = parseDiff(modified("a", ONE, TWO) + modified("b", ONE));
+  restoreDecisions(files[0]!, "VIEWED", []);
+  const { read } = play(files, [{ kind: "jump", path: "a" }, "J", "K"]);
+  assert(read?.kind === "command");
+  assert.match(read.prompt, /^\(1\/2\) Mark this hunk viewed \(was: y\)/);
+  assert.equal(play(files, [{ kind: "jump", path: "a" }, "n"]).left.at(-1), "a");
+  assert.equal(isViewed(files[0]!), false);
+});
+
+test("quitting ends the review", () => {
+  assert.equal(play(parseDiff(modified("a", ONE) + modified("b", ONE)), ["q"]).done, true);
+});
+
+test("accepted hunks survive a push that moves them and adds another", () => {
+  const [before] = parseDiff(modified("a", ONE, TWO));
+  before!.hunks[1]!.use = "use";
+  const moved = TWO.replace("-20,3 +20,3", "-40,3 +44,3");
+  const [after] = parseDiff(modified("a", ONE, moved));
+  restoreDecisions(after!, "DISMISSED", viewedHunkKeys(before!));
+  assert.deepEqual(after!.hunks.map((h) => h.use), ["undecided", "use"]);
+});
+
+test("an accepted half of a split hunk is restored as a split", () => {
+  const [before] = parseDiff(modified("a", DOUBLE));
+  before!.hunks = splitHunk(before!.hunks[0]!);
+  before!.hunks[0]!.use = "use";
+  const [after] = parseDiff(modified("a", DOUBLE));
+  restoreDecisions(after!, "UNVIEWED", viewedHunkKeys(before!));
+  assert.deepEqual(after!.hunks.map((h) => h.use), ["use", "undecided"]);
+});
+
+test("unticking a file on GitHub brings all of it back", () => {
+  const [file] = parseDiff(modified("a", ONE));
+  file!.hunks[0]!.use = "use";
+  const keys = viewedHunkKeys(file!);
+  restoreDecisions(file!, "UNVIEWED", keys);
+  assert.equal(isViewed(file!), false);
+});
+
+test("suggestions cover only the edited lines", () => {
+  const hunk = parseDiff(modified("a", DOUBLE))[0]!.hunks[0]!;
+  assert.equal(suggestionFor(hunk, "a\nB\nc\nD\ne"), null);
+  assert.deepEqual(suggestionFor(hunk, "a\nB\nc!\nD\ne"), {
+    startLine: 3,
+    line: 3,
+    body: "```suggestion\nc!\n```",
+  });
+  assert.deepEqual(suggestionFor(hunk, "new\na\nB\nc\nD\ne"), {
+    startLine: 1,
+    line: 1,
+    body: "```suggestion\nnew\na\n```",
+  });
+  assert.deepEqual(suggestionFor(hunk, "a\nB\nc\nD\ne\n```"), {
+    startLine: 5,
+    line: 5,
+    body: "````suggestion\ne\n```\n````",
+  });
+  assert.deepEqual(suggestionFor(hunk, "a\nB\ne"), {
+    startLine: 3,
+    line: 4,
+    body: "```suggestion\n```",
+  });
+});
