@@ -212,3 +212,175 @@ export const postComment = (pr: PullRequest, head: string, path: string, body: s
   });
 
 export const openOnGitHub = (url: string) => invoke<void>("open_on_github", { url });
+
+const mutate = <T>(query: string, variables: Record<string, unknown>) =>
+  invoke<T>("mutate", { query, variables });
+
+export type MergeMethod = "MERGE" | "SQUASH" | "REBASE";
+export type MergeState = "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "HAS_HOOKS" | "UNKNOWN" | "UNSTABLE";
+
+export interface MergeInfo {
+  state: "OPEN" | "CLOSED" | "MERGED";
+  /** Assigned or asked to review, and not the author, who GitHub will not let review. */
+  canReview: boolean;
+  canMerge: boolean;
+  canMergeAsAdmin: boolean;
+  isDraft: boolean;
+  mergeState: MergeState;
+  usesMergeQueue: boolean;
+  isInMergeQueue: boolean;
+  allowed: Record<MergeMethod, boolean>;
+  defaultMethod: MergeMethod;
+  deletesBranchOnMerge: boolean;
+  commitCount: number;
+  headRefName: string;
+  baseRefName: string;
+  /** What GitHub would fill the commit message with, for the methods that make a commit. */
+  message: Record<"MERGE" | "SQUASH", { headline: string; body: string }>;
+}
+
+export async function fetchMergeInfo(pr: PullRequest): Promise<MergeInfo> {
+  const { viewer, node } = await graphql<{
+    viewer: { login: string };
+    node: {
+      state: MergeInfo["state"];
+      viewerDidAuthor: boolean;
+      viewerCanMergeAsAdmin: boolean;
+      isDraft: boolean;
+      mergeStateStatus: MergeState;
+      isMergeQueueEnabled: boolean;
+      isInMergeQueue: boolean;
+      headRefName: string;
+      baseRefName: string;
+      commits: { totalCount: number };
+      assignees: { nodes: { login: string }[] };
+      reviewRequests: { nodes: { requestedReviewer: { login?: string } | null }[] };
+      mergeHeadline: string;
+      mergeBody: string;
+      squashHeadline: string;
+      squashBody: string;
+      repository: {
+        viewerPermission: string | null;
+        viewerDefaultMergeMethod: MergeMethod;
+        mergeCommitAllowed: boolean;
+        squashMergeAllowed: boolean;
+        rebaseMergeAllowed: boolean;
+        deleteBranchOnMerge: boolean;
+      };
+    };
+  }>(
+    `query($id: ID!) {
+      viewer { login }
+      node(id: $id) { ... on PullRequest {
+        state viewerDidAuthor viewerCanMergeAsAdmin isDraft mergeStateStatus
+        isMergeQueueEnabled isInMergeQueue headRefName baseRefName commits { totalCount }
+        assignees(first: 100) { nodes { login } }
+        reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } }
+        mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE)
+        mergeBody: viewerMergeBodyText(mergeType: MERGE)
+        squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
+        squashBody: viewerMergeBodyText(mergeType: SQUASH)
+        repository {
+          viewerPermission viewerDefaultMergeMethod deleteBranchOnMerge
+          mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+        }
+      } }
+    }`,
+    { id: pr.id },
+  );
+  const { repository: repo } = node;
+  const asked = [
+    ...node.assignees.nodes.map((n) => n.login),
+    ...node.reviewRequests.nodes.map((n) => n.requestedReviewer?.login),
+  ];
+  return {
+    state: node.state,
+    canReview: !node.viewerDidAuthor && asked.includes(viewer.login),
+    canMerge: ["ADMIN", "MAINTAIN", "WRITE"].includes(repo.viewerPermission ?? ""),
+    canMergeAsAdmin: node.viewerCanMergeAsAdmin,
+    isDraft: node.isDraft,
+    mergeState: node.mergeStateStatus,
+    usesMergeQueue: node.isMergeQueueEnabled,
+    isInMergeQueue: node.isInMergeQueue,
+    allowed: { MERGE: repo.mergeCommitAllowed, SQUASH: repo.squashMergeAllowed, REBASE: repo.rebaseMergeAllowed },
+    defaultMethod: repo.viewerDefaultMergeMethod,
+    deletesBranchOnMerge: repo.deleteBranchOnMerge,
+    commitCount: node.commits.totalCount,
+    headRefName: node.headRefName,
+    baseRefName: node.baseRefName,
+    message: {
+      MERGE: { headline: node.mergeHeadline, body: node.mergeBody },
+      SQUASH: { headline: node.squashHeadline, body: node.squashBody },
+    },
+  };
+}
+
+export type Verdict = "APPROVE" | "REQUEST_CHANGES";
+
+/** Submits a review of the reviewed commit, or posts the body as a comment, and returns its URL. */
+export async function finishReview(
+  pr: PullRequest,
+  head: string,
+  asReview: boolean,
+  verdict: Verdict,
+  body: string,
+): Promise<string> {
+  if (!asReview) {
+    const { addComment } = await mutate<{ addComment: { commentEdge: { node: { url: string } } } }>(
+      `mutation($id: ID!, $body: String!) {
+        addComment(input: { subjectId: $id, body: $body }) { commentEdge { node { url } } }
+      }`,
+      { id: pr.id, body },
+    );
+    return addComment.commentEdge.node.url;
+  }
+  const { addPullRequestReview } = await mutate<{ addPullRequestReview: { pullRequestReview: { url: string } } }>(
+    `mutation($id: ID!, $event: PullRequestReviewEvent!, $body: String, $head: GitObjectID!) {
+      addPullRequestReview(input: { pullRequestId: $id, event: $event, body: $body, commitOID: $head }) {
+        pullRequestReview { url }
+      }
+    }`,
+    { id: pr.id, event: verdict, body: body || null, head },
+  );
+  return addPullRequestReview.pullRequestReview.url;
+}
+
+/** Refuses if anything was pushed after `head`, the commit that was reviewed. */
+export async function mergePullRequest(
+  pr: PullRequest,
+  head: string,
+  method: MergeMethod,
+  commit?: { headline: string; body: string },
+): Promise<void> {
+  await mutate(
+    `mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!, $headline: String, $body: String) {
+      mergePullRequest(input: {
+        pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head,
+        commitHeadline: $headline, commitBody: $body
+      }) { clientMutationId }
+    }`,
+    { id: pr.id, method, head, headline: commit?.headline ?? null, body: commit?.body ?? null },
+  );
+}
+
+export async function enqueuePullRequest(pr: PullRequest, head: string): Promise<void> {
+  await mutate(
+    `mutation($id: ID!, $head: GitObjectID!) {
+      enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { clientMutationId }
+    }`,
+    { id: pr.id, head },
+  );
+}
+
+/** The head branch's ref, when it is still there and the viewer may delete it. */
+export async function deletableHeadRef(pr: PullRequest): Promise<string | null> {
+  const { node } = await graphql<{ node: { viewerCanDeleteHeadRef: boolean; headRef: { id: string } | null } }>(
+    `query($id: ID!) { node(id: $id) { ... on PullRequest { viewerCanDeleteHeadRef headRef { id } } } }`,
+    { id: pr.id },
+  );
+  return node.viewerCanDeleteHeadRef ? (node.headRef?.id ?? null) : null;
+}
+
+export async function deleteRef(id: string): Promise<void> {
+  await mutate(`mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }`, { id });
+}

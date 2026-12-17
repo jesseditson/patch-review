@@ -16,6 +16,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             github::graphql,
+            github::mutate,
             github::pr_diff,
             github::post_comment,
             github::open_on_github,

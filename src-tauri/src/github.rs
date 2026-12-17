@@ -108,19 +108,48 @@ fn check_sha(sha: &str) -> Result<(), String> {
     }
 }
 
+fn post_graphql(query: &str, variables: &Value) -> Result<(Value, String), String> {
+    let body = json!({ "query": query, "variables": variables }).to_string();
+    let out = run(
+        gh()?.args(["api", "graphql", "--input", "-"]),
+        Some(body.as_bytes()),
+    )?;
+    let response = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    Ok((response, out.stderr))
+}
+
 /// Returns the raw response. One repository refusing access fails `gh` but still carries
 /// everyone else's results, so a response with data is returned whatever the exit status.
 #[tauri::command]
 pub async fn graphql(query: String, variables: Value) -> Result<Value, String> {
     blocking(move || {
-        let body = json!({ "query": query, "variables": variables }).to_string();
-        let out = run(
-            gh()?.args(["api", "graphql", "--input", "-"]),
-            Some(body.as_bytes()),
-        )?;
-        match serde_json::from_slice::<Value>(&out.stdout) {
-            Ok(response) if response["data"].is_object() => Ok(response["data"].clone()),
-            _ => Err(out.stderr),
+        let (response, stderr) = post_graphql(&query, &variables)?;
+        if response["data"].is_object() {
+            Ok(response["data"].clone())
+        } else {
+            Err(stderr)
+        }
+    })
+    .await
+}
+
+/// A refused mutation still returns data, with its field null, so any error fails it.
+#[tauri::command]
+pub async fn mutate(query: String, variables: Value) -> Result<Value, String> {
+    blocking(move || {
+        let (response, stderr) = post_graphql(&query, &variables)?;
+        let errors: Vec<&str> = response["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["message"].as_str())
+            .collect();
+        if !errors.is_empty() {
+            Err(errors.join("\n"))
+        } else if response["data"].is_object() {
+            Ok(response["data"].clone())
+        } else {
+            Err(stderr)
         }
     })
     .await

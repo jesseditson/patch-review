@@ -774,3 +774,274 @@ p {
   margin-right: 8px;
   overflow-wrap: anywhere;
 }
+
+/* Finishing a review */
+
+.finish {
+  width: min(540px, calc(100vw - 40px));
+  max-height: calc(100vh - 60px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 20px 50px light-dark(#1c222b40, #000a);
+  outline: none;
+}
+
+.finish::backdrop {
+  background: light-dark(#1c222b33, #0008);
+}
+
+.finish-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 12px 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.finish-head h2 {
+  font-weight: 600;
+}
+
+.finish-head .icon-button {
+  margin-left: auto;
+}
+
+.finish-body {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.finish-body strong {
+  font-weight: 600;
+}
+
+.finish-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+
+.finish-actions .dim {
+  margin-right: auto;
+}
+
+.finish-error {
+  color: var(--red);
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.tone-ok {
+  color: var(--green);
+}
+
+.tone-warn {
+  color: var(--yellow);
+}
+
+.tone-bad {
+  color: var(--red);
+}
+
+.tone-wait {
+  color: var(--dim);
+}
+
+.tone-merged {
+  color: var(--purple);
+}
+
+.verdicts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.verdict {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.verdict strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.verdict:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.verdict.approve:hover:not(:disabled) {
+  border-color: var(--green);
+}
+
+.verdict.reject:hover:not(:disabled) {
+  border-color: var(--red);
+}
+
+.verdict:disabled,
+.method:disabled,
+.toggle:disabled,
+.danger:disabled,
+.merge-button:disabled {
+  opacity: 0.5;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.field-input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 -apple-system, system-ui, sans-serif;
+  font-weight: 400;
+  resize: vertical;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.field-input:focus {
+  outline: 2px solid var(--blue);
+  outline-offset: -1px;
+}
+
+.danger,
+.merge-button {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  color: #fff;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.danger {
+  background: light-dark(#b8352b, #c4463a);
+}
+
+.merge-button {
+  background: light-dark(#1f883d, #238636);
+}
+
+.merge-button:hover:not(:disabled) {
+  background: light-dark(#1a7f37, #2ea043);
+}
+
+.danger:hover:not(:disabled) {
+  background: light-dark(#a02e25, #d1554a);
+}
+
+.approved {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.approved .icon {
+  color: var(--green);
+}
+
+.merge-box {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.status {
+  display: flex;
+  gap: 10px;
+}
+
+.status > .icon {
+  width: 20px;
+  height: 20px;
+  margin-top: -1px;
+}
+
+.status > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.split {
+  display: flex;
+}
+
+.split .merge-button:first-child:not(:only-child) {
+  border-radius: 6px 0 0 6px;
+}
+
+.split .caret {
+  padding: 5px 6px;
+  border-radius: 0 6px 6px 0;
+  border-left-color: rgb(0 0 0 / 0.2);
+  display: flex;
+  align-items: center;
+}
+
+.methods {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.method {
+  width: 100%;
+  padding: 10px 12px;
+  display: flex;
+  gap: 8px;
+}
+
+.method + .method {
+  border-top: 1px solid var(--line);
+}
+
+.method:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.method .icon {
+  visibility: hidden;
+  margin-top: 1px;
+}
+
+.method[aria-checked="true"] .icon {
+  visibility: visible;
+}
+
+.method-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.branch {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}

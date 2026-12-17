@@ -1,6 +1,7 @@
 import type { Input } from "./add-patch.ts";
 import { type FileDiff, type Hunk, hunkHeader, lineNumbers, parseDiff } from "./diff.ts";
 import { h, svg } from "./dom.ts";
+import { createFinishDialog } from "./finish-review.ts";
 import {
   type PullRequest,
   type ReviewData,
@@ -59,6 +60,11 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
     },
     onScrollKey: scrollHunk,
   });
+  const finishButton = h(
+    "button",
+    { class: "toggle", type: "button", hidden: true, onclick: openFinish },
+    "Finish review",
+  );
 
   const element = h(
     "div",
@@ -78,6 +84,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
         { class: "link", type: "button", title: pr.url, onclick: () => void openOnGitHub(pr.url) },
         "Open PR in GitHub",
       ),
+      finishButton,
     ),
     h(
       "div",
@@ -96,6 +103,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   let posting = false;
   let session: Generator<SessionRead, void, Input>;
   let closed = false;
+  let finish: ReturnType<typeof createFinishDialog> | undefined;
   /** Where the last mouse selection began, which a shift-click extends from. */
   let pickedFrom: number | undefined;
   const collapsed = new Set<string>();
@@ -105,6 +113,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   function close() {
     if (closed) return;
     closed = true;
+    finish?.close();
     window.removeEventListener("keydown", onKey);
     if (current) settle(current);
     onClose();
@@ -186,6 +195,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
       );
       showFinished(left);
       terminal.ask("Press enter to go back to your pull requests. ");
+      if (!pr.isMerged) openFinish();
     } else if (read.kind === "edit") {
       editHunk(read.hunk);
     } else {
@@ -209,6 +219,14 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
       posting = false;
     }
     send({ kind: "commented" });
+  }
+
+  function openFinish() {
+    if (!finish) {
+      finish = createFinishDialog(pr, data.head, close);
+      element.append(finish.element);
+    }
+    finish.open(files.filter((f) => !isViewed(f)).length);
   }
 
   function highlight(lines: LineRange | undefined) {
@@ -461,6 +479,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
       );
       return;
     }
+    finishButton.hidden = pr.isMerged;
     for (const file of files) {
       const viewedState = data.viewed.get(file.path) ?? "UNVIEWED";
       synced.set(file.path, viewedState === "VIEWED");
@@ -500,7 +519,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   window.addEventListener("keydown", onKey);
   hunkPane.addEventListener("mousedown", pickLines);
   element.addEventListener("mouseup", (e) => {
-    const onControl = (e.target as Element).closest("button, textarea, input");
+    const onControl = (e.target as Element).closest("button, textarea, input, dialog");
     const inPager = element.classList.contains("paging");
     if (!onControl && !inPager && !getSelection()?.toString()) terminal.focus({ scroll: false });
   });
