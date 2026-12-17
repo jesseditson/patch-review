@@ -364,31 +364,46 @@ export async function finishReview(
   return addPullRequestReview.pullRequestReview.url;
 }
 
-/** Refuses if anything was pushed after `head`, the commit that was reviewed. */
+interface AsyncMerge {
+  status: "pending" | "merged" | "enqueued" | "failed";
+  details: { message: string; uuid?: string };
+}
+
+const MERGE_POLL_MS = 1000;
+const MERGE_TIMEOUT_MS = 120_000;
+
+/**
+ * Merges directly with `method`, or adds to the merge queue when `method` is "QUEUE", through the
+ * REST merge-async endpoint, the only one GitHub accepts for stacked pull requests. Refuses if
+ * anything was pushed after `head`, the commit that was reviewed.
+ */
 export async function mergePullRequest(
   pr: PullRequest,
   head: string,
-  method: MergeMethod,
+  method: MergeMethod | "QUEUE",
   commit?: { headline: string; body: string },
-): Promise<void> {
-  await mutate(
-    `mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!, $headline: String, $body: String) {
-      mergePullRequest(input: {
-        pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head,
-        commitHeadline: $headline, commitBody: $body
-      }) { clientMutationId }
-    }`,
-    { id: pr.id, method, head, headline: commit?.headline ?? null, body: commit?.body ?? null },
-  );
-}
-
-export async function enqueuePullRequest(pr: PullRequest, head: string): Promise<void> {
-  await mutate(
-    `mutation($id: ID!, $head: GitObjectID!) {
-      enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { clientMutationId }
-    }`,
-    { id: pr.id, head },
-  );
+): Promise<"merged" | "enqueued"> {
+  const where = { repo: pr.repo, number: pr.number };
+  const request =
+    method === "QUEUE"
+      ? { sha: head, merge_action: "merge_queue" }
+      : {
+          sha: head,
+          merge_action: "direct_merge",
+          merge_method: method.toLowerCase(),
+          ...(commit && { commit_title: commit.headline, commit_message: commit.body }),
+        };
+  let merge = await invoke<AsyncMerge>("merge_async", { ...where, request });
+  const uuid = merge.details.uuid;
+  const deadline = Date.now() + MERGE_TIMEOUT_MS;
+  while (merge.status === "pending") {
+    if (!uuid) throw new Error(merge.details.message);
+    if (Date.now() > deadline) throw new Error("GitHub is still merging this pull request. Check it on GitHub.");
+    await new Promise((resolve) => setTimeout(resolve, MERGE_POLL_MS));
+    merge = await invoke<AsyncMerge>("merge_async_status", { ...where, uuid });
+  }
+  if (merge.status === "failed") throw new Error(merge.details.message);
+  return merge.status;
 }
 
 /** The head branch's ref, when it is still there and the viewer may delete it. */

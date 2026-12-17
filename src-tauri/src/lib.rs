@@ -19,6 +19,8 @@ pub fn run() {
             github::mutate,
             github::pr_diff,
             github::post_comment,
+            github::merge_async,
+            github::merge_async_status,
             github::open_on_github,
             state::read_state,
             state::write_state,

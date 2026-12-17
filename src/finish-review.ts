@@ -5,7 +5,6 @@ import {
   type PullRequest,
   deletableHeadRef,
   deleteRef,
-  enqueuePullRequest,
   fetchMergeInfo,
   finishReview,
   mergePullRequest,
@@ -177,11 +176,12 @@ export function createFinishDialog(pr: PullRequest, head: string, leave: () => v
   const merge = () =>
     run(async () => {
       const merging = info!;
-      if (merging.usesMergeQueue) {
-        await enqueuePullRequest(pr, head);
+      const result = merging.usesMergeQueue
+        ? await mergePullRequest(pr, head, "QUEUE")
+        : await mergePullRequest(pr, head, method!, method === "REBASE" ? undefined : { headline, body });
+      if (result === "enqueued") {
         step = { kind: "done", tone: "merged", title: `Added to the ${merging.baseRefName} merge queue.` };
       } else {
-        await mergePullRequest(pr, head, method!, method === "REBASE" ? undefined : { headline, body });
         pr.isMerged = true;
         step = { kind: "done", tone: "merged", title: "Pull request successfully merged and closed", merged: true };
         if (!merging.deletesBranchOnMerge) branchRef = await deletableHeadRef(pr).catch(() => null);

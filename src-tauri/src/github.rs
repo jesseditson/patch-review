@@ -284,6 +284,51 @@ pub async fn post_comment(repo: String, number: u64, comment: Value) -> Result<S
     .await
 }
 
+fn rest_json(out: Output) -> Result<Value, String> {
+    if out.ok {
+        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+    } else {
+        Err(out.stderr)
+    }
+}
+
+#[tauri::command]
+pub async fn merge_async(repo: String, number: u64, request: Value) -> Result<Value, String> {
+    check_repo(&repo)?;
+    blocking(move || {
+        rest_json(run(
+            gh()?.args([
+                "api",
+                "-X",
+                "PUT",
+                &format!("repos/{repo}/pulls/{number}/merge-async"),
+                "--input",
+                "-",
+            ]),
+            Some(request.to_string().as_bytes()),
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn merge_async_status(repo: String, number: u64, uuid: String) -> Result<Value, String> {
+    check_repo(&repo)?;
+    if uuid.is_empty() || !uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err(format!("Not a merge request id: {uuid}"));
+    }
+    blocking(move || {
+        rest_json(run(
+            gh()?.args([
+                "api",
+                &format!("repos/{repo}/pulls/{number}/merge-async/{uuid}"),
+            ]),
+            None,
+        )?)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn open_on_github(url: String) -> Result<(), String> {
     if !url.starts_with(GITHUB) {
