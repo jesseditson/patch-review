@@ -256,57 +256,115 @@ export interface MergeInfo {
   baseRefName: string;
   /** What GitHub would fill the commit message with, for the methods that make a commit. */
   message: Record<"MERGE" | "SQUASH", { headline: string; body: string }>;
+  unreviewedBelow: StackedPullRequest[];
 }
 
-export async function fetchMergeInfo(pr: PullRequest): Promise<MergeInfo> {
-  const { viewer, node } = await graphql<{
-    viewer: { login: string };
-    node: {
-      state: MergeInfo["state"];
-      viewerDidAuthor: boolean;
-      viewerCanMergeAsAdmin: boolean;
-      isDraft: boolean;
-      mergeStateStatus: MergeState;
-      isMergeQueueEnabled: boolean;
-      isInMergeQueue: boolean;
-      headRefName: string;
-      baseRefName: string;
-      commits: { totalCount: number };
-      assignees: { nodes: { login: string }[] };
-      reviewRequests: { nodes: { requestedReviewer: { login?: string } | null }[] };
-      mergeHeadline: string;
-      mergeBody: string;
-      squashHeadline: string;
-      squashBody: string;
-      repository: {
-        viewerPermission: string | null;
-        viewerDefaultMergeMethod: MergeMethod;
-        mergeCommitAllowed: boolean;
-        squashMergeAllowed: boolean;
-        rebaseMergeAllowed: boolean;
-        deleteBranchOnMerge: boolean;
-      };
-    };
+export interface StackedPullRequest {
+  number: number;
+  title: string;
+  url: string;
+}
+
+interface StackEntry {
+  position: number;
+  pullRequest: StackedPullRequest & {
+    id: string;
+    state: MergeInfo["state"];
+    headRefOid: string;
+    reviews: { nodes: { commit: { oid: string } | null }[] };
+    files: FilePage;
+  };
+}
+
+/**
+ * The open pull requests below `pr` in its stack, which merging it merges too, that nobody approved
+ * at their head commit and you haven't viewed every file of.
+ */
+export async function unreviewedBelow(pr: PullRequest): Promise<StackedPullRequest[]> {
+  // A query sent as a mutation, so that any error fails the check instead of reading as no stack.
+  const { node } = await mutate<{
+    node: { stackEntry: { position: number } | null; stack: { entries: { nodes: StackEntry[] } } | null };
   }>(
     `query($id: ID!) {
-      viewer { login }
       node(id: $id) { ... on PullRequest {
-        state viewerDidAuthor viewerCanMergeAsAdmin isDraft mergeStateStatus
-        isMergeQueueEnabled isInMergeQueue headRefName baseRefName commits { totalCount }
-        assignees(first: 100) { nodes { login } }
-        reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } }
-        mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE)
-        mergeBody: viewerMergeBodyText(mergeType: MERGE)
-        squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
-        squashBody: viewerMergeBodyText(mergeType: SQUASH)
-        repository {
-          viewerPermission viewerDefaultMergeMethod deleteBranchOnMerge
-          mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
-        }
+        stackEntry { position }
+        stack { entries(first: 100) { nodes { position pullRequest {
+          id number title url state headRefOid
+          reviews(states: APPROVED, last: 100) { nodes { commit { oid } } }
+          files(first: 100) { ${FILE_PAGE} }
+        } } } }
       } }
     }`,
     { id: pr.id },
   );
+  if (!node.stackEntry || !node.stack) return [];
+  const position = node.stackEntry.position;
+  const below = node.stack.entries.nodes
+    .filter((e) => e.position < position && e.pullRequest.state === "OPEN")
+    .sort((a, b) => a.position - b.position)
+    .map((e) => e.pullRequest);
+  const reviewed = await Promise.all(
+    below.map(async (p) => {
+      if (p.reviews.nodes.some((r) => r.commit?.oid === p.headRefOid)) return true;
+      const files = await remainingFiles(p.id, p.files);
+      return files.every((f) => f.viewerViewedState === "VIEWED");
+    }),
+  );
+  return below.filter((_, i) => !reviewed[i]).map(({ number, title, url }) => ({ number, title, url }));
+}
+
+export async function fetchMergeInfo(pr: PullRequest): Promise<MergeInfo> {
+  const [{ viewer, node }, unreviewed] = await Promise.all([
+    graphql<{
+      viewer: { login: string };
+      node: {
+        state: MergeInfo["state"];
+        viewerDidAuthor: boolean;
+        viewerCanMergeAsAdmin: boolean;
+        isDraft: boolean;
+        mergeStateStatus: MergeState;
+        isMergeQueueEnabled: boolean;
+        isInMergeQueue: boolean;
+        headRefName: string;
+        baseRefName: string;
+        commits: { totalCount: number };
+        assignees: { nodes: { login: string }[] };
+        reviewRequests: { nodes: { requestedReviewer: { login?: string } | null }[] };
+        mergeHeadline: string;
+        mergeBody: string;
+        squashHeadline: string;
+        squashBody: string;
+        repository: {
+          viewerPermission: string | null;
+          viewerDefaultMergeMethod: MergeMethod;
+          mergeCommitAllowed: boolean;
+          squashMergeAllowed: boolean;
+          rebaseMergeAllowed: boolean;
+          deleteBranchOnMerge: boolean;
+        };
+      };
+    }>(
+      `query($id: ID!) {
+        viewer { login }
+        node(id: $id) { ... on PullRequest {
+          state viewerDidAuthor viewerCanMergeAsAdmin isDraft mergeStateStatus
+          isMergeQueueEnabled isInMergeQueue headRefName baseRefName commits { totalCount }
+          assignees(first: 100) { nodes { login } }
+          reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } }
+          mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE)
+          mergeBody: viewerMergeBodyText(mergeType: MERGE)
+          squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
+          squashBody: viewerMergeBodyText(mergeType: SQUASH)
+          repository {
+            viewerPermission viewerDefaultMergeMethod deleteBranchOnMerge
+            mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+          }
+        } }
+      }`,
+      { id: pr.id },
+    ),
+    unreviewedBelow(pr),
+  ]);
   const { repository: repo } = node;
   const asked = [
     ...node.assignees.nodes.map((n) => n.login),
@@ -331,6 +389,7 @@ export async function fetchMergeInfo(pr: PullRequest): Promise<MergeInfo> {
       MERGE: { headline: node.mergeHeadline, body: node.mergeBody },
       SQUASH: { headline: node.squashHeadline, body: node.squashBody },
     },
+    unreviewedBelow: unreviewed,
   };
 }
 

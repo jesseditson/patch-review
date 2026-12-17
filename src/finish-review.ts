@@ -9,6 +9,7 @@ import {
   finishReview,
   mergePullRequest,
   openOnGitHub,
+  unreviewedBelow,
 } from "./github.ts";
 
 const METHODS: Record<MergeMethod, { label: string; action: string; confirm: string; describe(commits: string): string }> = {
@@ -66,6 +67,17 @@ function mergeStatus(info: MergeInfo, repo: string): Status {
   }
   if (info.isInMergeQueue) {
     return { tone: "ok", title: "Queued to merge", detail: `This pull request is in the ${base} merge queue.`, mergeable: false };
+  }
+  const unreviewed = info.unreviewedBelow;
+  if (unreviewed.length) {
+    const list = new Intl.ListFormat("en").format(unreviewed.map((p) => `#${p.number}`));
+    const one = unreviewed.length === 1;
+    return {
+      tone: "bad",
+      title: "Pull requests below this one haven't been reviewed",
+      detail: `Merging this would also merge ${list}, which ${one ? "hasn't" : "haven't"} been approved or had every file viewed.`,
+      mergeable: false,
+    };
   }
   switch (info.mergeState) {
     case "DIRTY":
@@ -176,6 +188,11 @@ export function createFinishDialog(pr: PullRequest, head: string, leave: () => v
   const merge = () =>
     run(async () => {
       const merging = info!;
+      merging.unreviewedBelow = await unreviewedBelow(pr);
+      if (merging.unreviewedBelow.length) {
+        confirming = false;
+        return;
+      }
       const result = merging.usesMergeQueue
         ? await mergePullRequest(pr, head, "QUEUE")
         : await mergePullRequest(pr, head, method!, method === "REBASE" ? undefined : { headline, body });
