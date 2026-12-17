@@ -201,6 +201,15 @@ export async function fetchReview(pr: PullRequest): Promise<ReviewData> {
   };
 }
 
+/** The description as GitHub renders and sanitizes it, empty when there is none. */
+export async function fetchDescription(pr: PullRequest): Promise<string> {
+  const { node } = await graphql<{ node: { bodyHTML: string } }>(
+    `query($id: ID!) { node(id: $id) { ... on PullRequest { bodyHTML } } }`,
+    { id: pr.id },
+  );
+  return node.bodyHTML;
+}
+
 export async function setViewed(pr: PullRequest, path: string, viewed: boolean): Promise<void> {
   const mutation = viewed ? "markFileAsViewed" : "unmarkFileAsViewed";
   const write = graphql(

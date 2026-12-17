@@ -5,6 +5,7 @@ import { createFinishDialog } from "./finish-review.ts";
 import {
   type PullRequest,
   type ReviewData,
+  fetchDescription,
   fetchReview,
   openOnGitHub,
   postComment,
@@ -65,6 +66,27 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
     { class: "toggle", type: "button", hidden: true, onclick: openFinish },
     "Finish review",
   );
+  const descriptionBody = h("div", { class: "markdown" }, h("p", { class: "empty" }, "Loading description…"));
+  const description = h(
+    "aside",
+    { class: "description", "aria-label": "Description" },
+    h("header", { class: "description-bar" }, h("h2", {}, "Description"), h("span", { class: "dim" }, pr.author)),
+    descriptionBody,
+  );
+  const descriptionToggle = h(
+    "button",
+    {
+      class: "toggle on",
+      type: "button",
+      title: "Show or hide the description (⌘D)",
+      "aria-pressed": "true",
+      onclick: () => {
+        toggleDescription();
+        terminal.focus({ scroll: false });
+      },
+    },
+    "Description",
+  );
 
   const element = h(
     "div",
@@ -84,6 +106,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
         { class: "link", type: "button", title: pr.url, onclick: () => void openOnGitHub(pr.url) },
         "Open PR in GitHub",
       ),
+      descriptionToggle,
       finishButton,
     ),
     h(
@@ -91,6 +114,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
       { class: "panes" },
       treePane,
       h("div", { class: "main" }, h("section", { class: "diff", "aria-label": "Current hunk" }, fileBar, hunkPane), terminal.element),
+      description,
     ),
   );
 
@@ -141,6 +165,8 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   function onKey(e: KeyboardEvent) {
     if (e.metaKey && e.key === "[") {
       close();
+    } else if (e.metaKey && e.key === "d") {
+      toggleDescription();
     } else if (element.classList.contains("paging")) {
       if (e.key === "q" || e.key === "Escape") closePager();
       else if (!scrollHunk(e)) return;
@@ -149,6 +175,37 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
     }
     e.preventDefault();
     e.stopPropagation();
+  }
+
+  function toggleDescription() {
+    description.hidden = !description.hidden;
+    descriptionToggle.classList.toggle("on", !description.hidden);
+    descriptionToggle.setAttribute("aria-pressed", String(!description.hidden));
+  }
+
+  async function loadDescription() {
+    let html: string;
+    try {
+      html = await fetchDescription(pr);
+    } catch (e) {
+      descriptionBody.replaceChildren(h("p", { class: "empty" }, `GitHub did not send the description: ${e}`));
+      return;
+    }
+    if (!html.trim()) {
+      descriptionBody.replaceChildren(h("p", { class: "empty" }, "No description provided."));
+      return;
+    }
+    descriptionBody.innerHTML = html;
+    for (const link of descriptionBody.querySelectorAll("a[href]")) link.setAttribute("title", link.getAttribute("href")!);
+  }
+
+  /** Links would navigate the app's own window, so GitHub ones open in the browser and the rest do nothing. */
+  function followLink(e: MouseEvent) {
+    const link = (e.target as Element).closest?.("a[href]");
+    if (!link) return;
+    e.preventDefault();
+    const url = (link as HTMLAnchorElement).href;
+    if (url.startsWith("https://github.com/")) void openOnGitHub(url);
   }
 
   function openPager() {
@@ -518,11 +575,13 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
 
   window.addEventListener("keydown", onKey);
   hunkPane.addEventListener("mousedown", pickLines);
+  descriptionBody.addEventListener("click", followLink);
   element.addEventListener("mouseup", (e) => {
     const onControl = (e.target as Element).closest("button, textarea, input, dialog");
     const inPager = element.classList.contains("paging");
     if (!onControl && !inPager && !getSelection()?.toString()) terminal.focus({ scroll: false });
   });
   void load();
+  void loadDescription();
   return element;
 }

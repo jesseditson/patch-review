@@ -472,6 +472,10 @@ p {
   grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
 }
 
+.panes:has(> .description:not([hidden])) {
+  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr) minmax(240px, 30%);
+}
+
 .tree {
   background: var(--side);
   border-right: 1px solid var(--line);
@@ -748,7 +752,8 @@ p {
 }
 
 .paging .tree,
-.paging .terminal {
+.paging .terminal,
+.paging .description {
   display: none;
 }
 
@@ -764,6 +769,155 @@ p {
 
 .paging .position::after {
   content: ", q to close";
+}
+
+/* Description */
+
+.description {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+}
+
+.description-bar {
+  flex: none;
+  min-height: 40px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.description-bar h2 {
+  font-weight: 600;
+}
+
+.markdown {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 24px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
+}
+
+.markdown > .empty {
+  padding: 18px 0;
+}
+
+.markdown :is(p, ul, ol, pre, blockquote, table, details, hr) {
+  margin: 0 0 10px;
+}
+
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 18px 0 8px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.markdown h1 {
+  font-size: 1.4em;
+}
+
+.markdown h2 {
+  font-size: 1.25em;
+}
+
+.markdown h3 {
+  font-size: 1.1em;
+}
+
+.markdown > :first-child,
+.markdown > :first-child > :first-child {
+  margin-top: 0;
+}
+
+/* GitHub's heading permalinks and code copy buttons. */
+.markdown :is(.anchor, .zeroclipboard-container) {
+  display: none;
+}
+
+.markdown :is(ul, ol) {
+  padding-left: 2em;
+}
+
+.markdown li + li {
+  margin-top: 2px;
+}
+
+.markdown .task-list-item {
+  list-style: none;
+}
+
+.markdown .task-list-item-checkbox {
+  margin: 0 0.3em 0.2em -1.4em;
+  vertical-align: middle;
+}
+
+.markdown a {
+  color: var(--blue);
+  text-decoration: none;
+}
+
+.markdown a:hover {
+  text-decoration: underline;
+}
+
+.markdown code {
+  font: 12px var(--mono);
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--side);
+}
+
+.markdown pre {
+  font: 12px/18px var(--mono);
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--side);
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
+.markdown pre code {
+  padding: 0;
+  background: none;
+}
+
+.markdown blockquote {
+  margin-left: 0;
+  margin-right: 0;
+  padding: 0 12px;
+  border-left: 3px solid var(--line);
+  color: var(--dim);
+}
+
+.markdown table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.markdown :is(th, td) {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+}
+
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.markdown img {
+  max-width: 100%;
+}
+
+.markdown summary {
+  cursor: pointer;
 }
 
 /* Terminal */
