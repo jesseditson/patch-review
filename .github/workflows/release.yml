@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+    steps:
+      - uses: actions/checkout@v6
+      # Tauri builds an unsigned app, without failing, when a signing value is missing.
+      - name: Check the version and signing setup
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          version=$(jq -r .version package.json)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in package.json"
+            exit 1
+          fi
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY \
+            APPLE_API_KEY_P8 TAURI_SIGNING_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The $name secret is not set. Run scripts/setup-release.mjs"
+              exit 1
+            fi
+          done
+          if [ -z "$(jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json)" ]; then
+            echo "::error::The updater public key is not set. Run scripts/setup-release.mjs"
+            exit 1
+          fi
+          (umask 077 && printf %s "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8")
+          {
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8"
+            echo "VERSION=$version"
+            echo "BUNDLE=src-tauri/target/universal-apple-darwin/release/bundle"
+          } >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: node --test test/review.test.ts
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build, sign and notarize the app
+        run: >-
+          npx tauri build --target universal-apple-darwin --bundles app,dmg
+          --config '{"bundle":{"createUpdaterArtifacts":true}}'
+      - name: Notarize the disk image
+        run: |
+          mkdir dist-release
+          dmg=dist-release/Patch-Review.dmg
+          cp "$BUNDLE"/dmg/*.dmg "$dmg"
+          xcrun notarytool submit "$dmg" --wait \
+            --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+          xcrun stapler staple "$dmg"
+      - name: Check the signatures
+        run: |
+          app="$BUNDLE/macos/Patch Review.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          spctl --assess --type open --context context:primary-signature --verbose=2 \
+            dist-release/Patch-Review.dmg
+      - name: Describe the update for installed copies
+        run: |
+          cp "$BUNDLE/macos/Patch Review.app.tar.gz" dist-release/Patch-Review.app.tar.gz
+          jq -n \
+            --arg version "$VERSION" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Patch-Review.app.tar.gz" \
+            --rawfile signature "$BUNDLE/macos/Patch Review.app.tar.gz.sig" \
+            '{signature: $signature, url: $url} as $build
+              | {version: $version, pub_date: $date,
+                 platforms: {"darwin-aarch64": $build, "darwin-x86_64": $build}}' \
+            > dist-release/latest.json
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$VERSION" in *-*) prerelease=--prerelease ;; *) prerelease= ;; esac
+          gh release create "$GITHUB_REF_NAME" dist-release/* \
+            --verify-tag --title "Patch Review $VERSION" --generate-notes $prerelease

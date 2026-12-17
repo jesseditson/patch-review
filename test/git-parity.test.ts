@@ -24,6 +24,7 @@ const GIT_WORDING: Wording = {
     d: "do not stage this hunk or any of the later hunks in the file",
     e: "manually edit the current hunk",
   },
+  mode: "git",
 };
 
 const dir = mkdtempSync(join(tmpdir(), "parity-"));

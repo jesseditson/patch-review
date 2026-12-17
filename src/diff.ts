@@ -231,3 +231,13 @@ export function splitHunk(hunk: Hunk): Hunk[] {
     return part;
   });
 }
+
+/** Each line's number on either side, null where the side does not have it. */
+export function lineNumbers(hunk: Hunk): { old: number | null; new: number | null }[] {
+  let old = hunk.oldStart;
+  let next = hunk.newStart;
+  return hunk.lines.map((line) => ({
+    old: line[0] === "-" || line[0] === " " ? old++ : null,
+    new: line[0] === "+" || line[0] === " " ? next++ : null,
+  }));
+}

@@ -1,8 +1,8 @@
 import type { Hunk } from "./diff.ts";
+import type { Anchor } from "./line-comment.ts";
 
 export interface Suggestion {
-  startLine: number;
-  line: number;
+  anchor: Anchor;
   body: string;
 }
 
@@ -32,9 +32,14 @@ export function suggestionFor(hunk: Hunk, editedText: string): Suggestion | null
   const replacement = after.slice(start, after.length - end);
   const longestFence = Math.max(2, ...(replacement.join("\n").match(/`+/g) ?? []).map((f) => f.length));
   const fence = "`".repeat(longestFence + 1);
+  const first = hunk.newStart + start;
+  const last = hunk.newStart + before.length - end - 1;
   return {
-    startLine: hunk.newStart + start,
-    line: hunk.newStart + before.length - end - 1,
+    anchor: {
+      ...(first < last && { start_line: first, start_side: "RIGHT" }),
+      line: last,
+      side: "RIGHT",
+    },
     body: [`${fence}suggestion`, ...replacement, fence].join("\n"),
   };
 }

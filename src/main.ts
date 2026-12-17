@@ -2,6 +2,7 @@ import "./style.css";
 import { createListView } from "./list-view.ts";
 import { openReview } from "./review-view.ts";
 import { loadState } from "./store.ts";
+import { watchForUpdates } from "./update.ts";
 
 const app = document.getElementById("app")!;
 
@@ -16,3 +17,4 @@ const list = createListView((pr) => {
 });
 app.replaceChildren(list.element);
 list.shown();
+watchForUpdates();

@@ -1,3 +1,3 @@
 fn main() {
-    archival_review_lib::run()
+    patch_review_lib::run()
 }

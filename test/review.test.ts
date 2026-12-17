@@ -9,6 +9,7 @@ import {
   reviewFiles,
   viewedHunkKeys,
 } from "../src/review-session.ts";
+import { anchorOf, formatLines, parseLines } from "../src/line-comment.ts";
 import { suggestionFor } from "../src/suggestion.ts";
 import { buildTree, treeOrder } from "../src/tree.ts";
 
@@ -70,12 +71,86 @@ test("the tree joins lone directories and lists directories before files", () =>
   );
 });
 
-test("a file is viewed only when every hunk is accepted", () => {
+test("going back to a file asks about its unresolved hunks only", () => {
+  const THREE = "@@ -40,3 +40,3 @@\n g\n-h\n+H\n i";
+  const FOUR = "@@ -60,3 +60,3 @@\n j\n-k\n+K\n l";
+  const back = { kind: "jump", path: "a" } as const;
+  const passed = ["y", "n", "", "y", "n", "", "y"];
+  const files = () => parseDiff(modified("a", ONE, TWO, THREE, FOUR) + modified("b", ONE));
+  const position = (answers: (string | Input)[]) => {
+    const { read } = play(files(), [...passed, ...answers]);
+    return read?.kind === "command" ? read.prompt.slice(0, 5) : read?.kind;
+  };
+  assert.equal(position([]), "done");
+  assert.equal(position([back]), "(2/4)");
+  assert.equal(position([back, "y"]), "(4/4)");
+  assert.equal(position([back, "n", "", back]), "(2/4)");
+
+  const resolved = files();
+  const { read } = play(resolved, [...passed, back, "y", "n", "60", { kind: "commented" }]);
+  assert.equal(read?.kind, "done");
+  assert.deepEqual(resolved.map(isViewed), [true, true]);
+});
+
+test("declining a hunk without a comment leaves its file unviewed", () => {
   const files = parseDiff(modified("a", ONE, TWO) + modified("b", ONE));
-  const { read, left } = play(files, ["y", "n", "y"]);
+  const { read, left } = play(files, ["y", "n", "", "y"]);
   assert.equal(read?.kind, "done");
   assert.deepEqual(left, ["a", "b"]);
   assert.deepEqual(files.map(isViewed), [false, true]);
+});
+
+test("commenting on a hunk's lines marks it viewed", () => {
+  const files = parseDiff(modified("a", ONE, TWO));
+  const { read } = play(files, ["y", "n", "99", "20-21"]);
+  assert(read?.kind === "comment");
+  assert.equal(read.prompt, "Comment on lines 20-21: ");
+  assert.deepEqual(read.lines, { from: 0, to: 2 });
+  assert.equal(isViewed(files[0]!), false);
+
+  const again = parseDiff(modified("a", ONE));
+  play(again, ["n", "1", { kind: "commented" }]);
+  assert.equal(isViewed(again[0]!), true);
+});
+
+test("cancelling a comment decides nothing", () => {
+  const files = parseDiff(modified("a", ONE));
+  for (const answers of [["n"], ["n", "1"]]) {
+    const { read } = play(files, [...answers, { kind: "cancelled" }]);
+    assert.equal(read?.kind, "command");
+    assert.equal(files[0]!.hunks[0]!.use, "undecided");
+  }
+});
+
+test("a file with no lines to pick takes a comment as a whole", () => {
+  const files = parseDiff("diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n");
+  const { read } = play(files, ["n"]);
+  assert(read?.kind === "comment");
+  assert.equal(read.lines, undefined);
+  play(files, ["n", { kind: "commented" }]);
+  assert.equal(isViewed(files[0]!), true);
+});
+
+test("line ranges read back as written and anchor to the right side", () => {
+  const hunk = parseDiff(modified("a", "@@ -10,4 +20,4 @@\n a\n-b\n-c\n+B\n+C\n d\n\\ No newline at end of file"))[0]!
+    .hunks[0]!;
+  const cases: [string, object][] = [
+    ["20", { line: 20, side: "RIGHT" }],
+    ["-11", { line: 11, side: "LEFT" }],
+    ["-11--12", { start_line: 11, start_side: "LEFT", line: 12, side: "LEFT" }],
+    ["-12-21", { start_line: 12, start_side: "LEFT", line: 21, side: "RIGHT" }],
+    ["20--11", { start_line: 10, start_side: "LEFT", line: 11, side: "LEFT" }],
+    ["20-23", { start_line: 20, start_side: "RIGHT", line: 23, side: "RIGHT" }],
+  ];
+  for (const [text, anchor] of cases) {
+    const lines = parseLines(hunk, text);
+    assert(typeof lines === "object", `${text}: ${lines}`);
+    assert.equal(formatLines(hunk, lines), text);
+    assert.deepEqual(anchorOf(hunk, lines), anchor);
+  }
+  assert.deepEqual(parseLines(hunk, "23 - 20"), parseLines(hunk, "20-23"));
+  assert.equal(parseLines(hunk, "24"), "Line 24 is not in this hunk.");
+  assert.equal(typeof parseLines(hunk, "x"), "string");
 });
 
 test("viewed files are skipped, and jumping to one holds it open", () => {
@@ -83,8 +158,8 @@ test("viewed files are skipped, and jumping to one holds it open", () => {
   restoreDecisions(files[0]!, "VIEWED", []);
   const { read } = play(files, [{ kind: "jump", path: "a" }, "J", "K"]);
   assert(read?.kind === "command");
-  assert.match(read.prompt, /^\(1\/2\) Mark this hunk viewed \(was: y\)/);
-  assert.equal(play(files, [{ kind: "jump", path: "a" }, "n"]).left.at(-1), "a");
+  assert.equal(read.prompt, "(1/2) Mark this hunk viewed (was: y) [y,n,q,a,d,K,J,g,/,e,p,P,?]? ");
+  assert.equal(play(files, [{ kind: "jump", path: "a" }, "n", ""]).left.at(-1), "a");
   assert.equal(isViewed(files[0]!), false);
 });
 
@@ -122,23 +197,19 @@ test("suggestions cover only the edited lines", () => {
   const hunk = parseDiff(modified("a", DOUBLE))[0]!.hunks[0]!;
   assert.equal(suggestionFor(hunk, "a\nB\nc\nD\ne"), null);
   assert.deepEqual(suggestionFor(hunk, "a\nB\nc!\nD\ne"), {
-    startLine: 3,
-    line: 3,
+    anchor: { line: 3, side: "RIGHT" },
     body: "```suggestion\nc!\n```",
   });
   assert.deepEqual(suggestionFor(hunk, "new\na\nB\nc\nD\ne"), {
-    startLine: 1,
-    line: 1,
+    anchor: { line: 1, side: "RIGHT" },
     body: "```suggestion\nnew\na\n```",
   });
   assert.deepEqual(suggestionFor(hunk, "a\nB\nc\nD\ne\n```"), {
-    startLine: 5,
-    line: 5,
+    anchor: { line: 5, side: "RIGHT" },
     body: "````suggestion\ne\n```\n````",
   });
   assert.deepEqual(suggestionFor(hunk, "a\nB\ne"), {
-    startLine: 3,
-    line: 4,
+    anchor: { start_line: 3, start_side: "RIGHT", line: 4, side: "RIGHT" },
     body: "```suggestion\n```",
   });
 });

@@ -18,6 +18,8 @@ export async function loadState(): Promise<void> {
 
 let writing: Promise<void> = Promise.resolve();
 
+export const stateWrites = () => writing;
+
 export function saveState(): void {
   const json = JSON.stringify(state);
   writing = writing

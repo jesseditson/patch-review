@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Anchor } from "./line-comment.ts";
 
 export type ViewedState = "VIEWED" | "UNVIEWED" | "DISMISSED";
 
@@ -119,9 +120,11 @@ async function search(q: string, fields: string, first: number, after: string | 
 
 const writes = new Set<Promise<unknown>>();
 
+export const viewedWrites = () => Promise.allSettled(writes);
+
 /** Waits for files just marked viewed to reach GitHub, so the counts include them. */
 export async function fetchOpen(): Promise<PullRequest[]> {
-  await Promise.allSettled(writes);
+  await viewedWrites();
   const prs: PullRequest[] = [];
   let cursor: string | null = null;
   do {
@@ -200,11 +203,12 @@ export async function setViewed(pr: PullRequest, path: string, viewed: boolean):
   await write.finally(() => writes.delete(write));
 }
 
-export const postSuggestion = (
-  pr: PullRequest,
-  head: string,
-  path: string,
-  suggestion: { startLine: number; line: number; body: string },
-) => invoke<string>("post_suggestion", { repo: pr.repo, number: pr.number, head, path, ...suggestion });
+/** Posts a review comment, on the whole file when there is no anchor, and returns its URL. */
+export const postComment = (pr: PullRequest, head: string, path: string, body: string, anchor?: Anchor) =>
+  invoke<string>("post_comment", {
+    repo: pr.repo,
+    number: pr.number,
+    comment: { commit_id: head, path, body, ...(anchor ?? { subject_type: "file" }) },
+  });
 
 export const openOnGitHub = (url: string) => invoke<void>("open_on_github", { url });

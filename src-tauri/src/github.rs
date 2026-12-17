@@ -40,7 +40,7 @@ fn command(program: &Path) -> Command {
     if let Some(home) = std::env::var_os("HOME") {
         cmd.env(
             "XDG_CACHE_HOME",
-            Path::new(&home).join("Library/Caches/dev.archival.review"),
+            Path::new(&home).join("Library/Caches/dev.archival.patch-review"),
         );
     }
     cmd
@@ -232,26 +232,9 @@ fn fetched_diff(cache: &Path, repo: &str, base: &str, head: &str) -> Result<Stri
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn post_suggestion(
-    repo: String,
-    number: u64,
-    head: String,
-    path: String,
-    start_line: u64,
-    line: u64,
-    body: String,
-) -> Result<String, String> {
+pub async fn post_comment(repo: String, number: u64, comment: Value) -> Result<String, String> {
     check_repo(&repo)?;
-    check_sha(&head)?;
     blocking(move || {
-        let mut comment = json!({
-            "commit_id": head, "path": path, "body": body, "side": "RIGHT", "line": line,
-        });
-        if start_line < line {
-            comment["start_line"] = json!(start_line);
-            comment["start_side"] = json!("RIGHT");
-        }
         let out = run(
             gh()?.args([
                 "api",

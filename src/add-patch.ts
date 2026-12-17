@@ -1,4 +1,5 @@
 import { type FileDiff, type Hunk, type Use, renderHunk, splitHunk } from "./diff.ts";
+import { type LineRange, formatLines, parseLines } from "./line-comment.ts";
 
 /**
  * The prompt loop of git's add-patch.c (`patch_update_file`), one file at a time. A generator
@@ -8,6 +9,8 @@ import { type FileDiff, type Hunk, type Use, renderHunk, splitHunk } from "./dif
 export interface Wording {
   prompt: Record<"hunk" | "mode" | "added" | "deleted" | "renamed" | "binary", string>;
   help: Record<"y" | "n" | "q" | "a" | "d" | "e", string>;
+  /** In a review, n asks for a comment, and j and k are keys the caller scrolls with. */
+  mode: "git" | "review";
 }
 
 export const VIEW_WORDING: Wording = {
@@ -21,21 +24,27 @@ export const VIEW_WORDING: Wording = {
   },
   help: {
     y: "mark this hunk viewed",
-    n: "do not mark this hunk viewed",
+    n: "comment on lines of this hunk and mark it viewed, or leave it unviewed",
     q: "quit; do not mark this hunk or any of the remaining ones viewed",
     a: "mark this hunk and all later hunks in the file viewed",
     d: "do not mark this hunk or any of the later hunks in the file viewed",
     e: "manually edit the current hunk and suggest the result on GitHub",
   },
+  mode: "review",
 };
 
 export type Read =
   | { kind: "command" | "goto" | "regex"; prompt: string }
-  | { kind: "edit"; hunk: Hunk };
+  | { kind: "edit"; hunk: Hunk }
+  | { kind: "lines"; hunk: Hunk; prompt: string }
+  /** Without a hunk, the comment is on the file. */
+  | { kind: "comment"; hunk?: Hunk; lines?: LineRange; prompt: string };
 
 export type Input =
   | { kind: "line"; text: string }
   | { kind: "edited"; applied: boolean }
+  | { kind: "commented" }
+  | { kind: "cancelled" }
   | { kind: "jump"; path: string };
 
 export interface Output {
@@ -66,6 +75,35 @@ function promptKind(file: FileDiff, index: number): keyof Wording["prompt"] {
   return "hunk";
 }
 
+type CommentReply = Extract<Input, { kind: "commented" | "cancelled" | "jump" }> | { kind: "none" };
+
+function* askForComment(hunk: Hunk | undefined, out: Output): Generator<Read, CommentReply, Input> {
+  if (!hunk || hunk.isModeChange) {
+    const prompt = "Comment on this file (return alone leaves it unviewed): ";
+    const reply: Input = yield { kind: "comment", prompt };
+    return reply.kind === "line" || reply.kind === "edited" ? { kind: "none" } : reply;
+  }
+  for (;;) {
+    const picked: Input = yield {
+      kind: "lines",
+      hunk,
+      prompt: "Comment on which lines? Drag over them or enter 12 or 12-18 (return alone leaves them unviewed): ",
+    };
+    if (picked.kind === "edited") continue;
+    if (picked.kind !== "line") return picked;
+    if (!picked.text.trim()) return { kind: "none" };
+    const lines = parseLines(hunk, picked.text);
+    if (typeof lines === "string") {
+      out.error(lines);
+      continue;
+    }
+    const noun = lines.from === lines.to ? "line" : "lines";
+    const prompt = `Comment on ${noun} ${formatLines(hunk, lines)}: `;
+    const reply: Input = yield { kind: "comment", hunk, lines, prompt };
+    if (reply.kind !== "line" && reply.kind !== "edited") return reply;
+  }
+}
+
 /**
  * `revisit` opens a file whose hunks are all decided, which git has no way to do, and holds it
  * open until something is decided again.
@@ -93,6 +131,7 @@ export function* patchFile(
   let usePager = false;
   let holdOpen = revisit;
   let quit = false;
+  const inReview = wording.mode === "review";
 
   out.fileHeader(file);
   for (;;) {
@@ -120,9 +159,9 @@ export function* patchFile(
     }
 
     const allowed = {
-      k: previousUndecided >= 0,
+      k: !inReview && previousUndecided >= 0,
       K: hunks.length > 1,
-      j: nextUndecided >= 0,
+      j: !inReview && nextUndecided >= 0,
       J: hunks.length > 1,
       g: hunks.length > 1,
       "/": hunks.length > 1,
@@ -159,7 +198,14 @@ export function* patchFile(
     }
 
     if (command === "y" || command === "n") {
-      target.use = command === "y" ? "use" : "skip";
+      let use: Use = command === "y" ? "use" : "skip";
+      if (inReview && command === "n") {
+        const reply = yield* askForComment(hunk, out);
+        if (reply.kind === "jump") return reply;
+        if (reply.kind === "cancelled") continue;
+        if (reply.kind === "commented") use = "use";
+      }
+      target.use = use;
       holdOpen = false;
       index = nextUndecided < 0 ? hunks.length : nextUndecided;
       out.decided(file);
@@ -180,10 +226,10 @@ export function* patchFile(
     } else if (key === "J") {
       if (allowed.J) index = (index + 1) % hunks.length;
       else out.error("No other hunk");
-    } else if (key === "k") {
+    } else if (!inReview && key === "k") {
       if (allowed.k) index = previousUndecided;
       else out.error("No other undecided hunk");
-    } else if (key === "j") {
+    } else if (!inReview && key === "j") {
       if (allowed.j) index = nextUndecided;
       else out.error("No other undecided hunk");
     } else if (command === "g") {
@@ -275,6 +321,8 @@ export function* patchFile(
         ["e", wording.help.e, allowed.e],
         ["p", "print the current hunk", allowed.p],
         ["P", "print the current hunk using the pager", allowed.P],
+        ["j", "scroll the hunk down 10 lines, without return", inReview],
+        ["k", "scroll the hunk up 10 lines, without return", inReview],
         ["?", "print help", true],
       ];
       for (const [k, text, ok] of help) if (ok) out.text(`${k} - ${text}`);

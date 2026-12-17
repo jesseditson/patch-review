@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Archival Review",
-  "version": "0.1.0",
-  "identifier": "dev.archival.review",
+  "productName": "Patch Review",
+  "version": "../package.json",
+  "identifier": "dev.archival.patch-review",
   "build": {
     "beforeDevCommand": "npm run vite:dev",
     "devUrl": "http://localhost:5183",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Archival Review",
+        "title": "Patch Review",
         "width": 1280,
         "height": 860,
         "minWidth": 820,
@@ -43,6 +43,12 @@
     ],
     "macOS": {
       "minimumSystemVersion": "14.5"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/jesseditson/patch-review/releases/latest/download/latest.json"],
+      "pubkey": ""
     }
   }
 }

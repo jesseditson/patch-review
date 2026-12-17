@@ -41,6 +41,12 @@ function setAll(file: FileDiff, use: Use) {
   for (const hunk of file.hunks) hunk.use = use;
 }
 
+/** Asks again about the hunks that were passed over, and only those. */
+function reopen(file: FileDiff) {
+  if (file.headUse === "skip") file.headUse = "undecided";
+  for (const hunk of file.hunks) if (hunk.use === "skip") hunk.use = "undecided";
+}
+
 /** Applies GitHub's per-file state and the hunks recorded on this Mac to a fresh diff. */
 export function restoreDecisions(file: FileDiff, state: ViewedState, savedKeys: string[]) {
   if (state === "VIEWED") return setAll(file, "use");
@@ -80,7 +86,8 @@ export function* reviewFiles(
       continue;
     }
     const file: FileDiff = current;
-    const outcome = yield* patchFile(file, VIEW_WORDING, out, isDecided(file));
+    reopen(file);
+    const outcome = yield* patchFile(file, VIEW_WORDING, out, isViewed(file));
     if (isDecided(file)) pending.delete(file);
     out.left(file);
     if (outcome.kind === "quit") return;

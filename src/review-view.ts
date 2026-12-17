@@ -1,14 +1,15 @@
 import type { Input } from "./add-patch.ts";
-import { type FileDiff, type Hunk, hunkHeader, parseDiff } from "./diff.ts";
+import { type FileDiff, type Hunk, hunkHeader, lineNumbers, parseDiff } from "./diff.ts";
 import { h, svg } from "./dom.ts";
 import {
   type PullRequest,
   type ReviewData,
   fetchReview,
   openOnGitHub,
-  postSuggestion,
+  postComment,
   setViewed,
 } from "./github.ts";
+import { type LineRange, anchorOf, formatLines, parseLines } from "./line-comment.ts";
 import {
   type SessionRead,
   isSkipped,
@@ -25,6 +26,9 @@ import { type TreeDir, buildTree, treeOrder } from "./tree.ts";
 const CHEVRON = `<path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
 const CHECK = `<path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`;
 
+/** Matches `.line` in style.css. */
+const LINE_HEIGHT = 20;
+
 const KIND_MARKS: Record<FileDiff["kind"], string> = {
   added: "+",
   deleted: "−",
@@ -38,7 +42,23 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   const fileBar = h("header", { class: "file-bar" });
   const hunkPane = h("div", { class: "hunk" }, h("p", { class: "empty" }, "Loading diff…"));
   hunkPane.tabIndex = -1;
-  const terminal = createTerminal((text) => send({ kind: "line", text }), scrollHunk);
+  const terminal = createTerminal({
+    onLine(text) {
+      if (asked?.kind === "comment" && text.trim()) void comment(asked, text.trim());
+      else send({ kind: "line", text });
+    },
+    onChange(text) {
+      if (asked?.kind !== "lines") return;
+      const lines = parseLines(asked.hunk, text);
+      highlight(typeof lines === "string" ? undefined : lines);
+    },
+    onEscape() {
+      if (asked?.kind !== "lines" && asked?.kind !== "comment") return;
+      terminal.interrupt();
+      send({ kind: "cancelled" });
+    },
+    onScrollKey: scrollHunk,
+  });
 
   const element = h(
     "div",
@@ -72,9 +92,12 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   let tree: TreeDir<FileDiff>;
   let current: FileDiff | undefined;
   let currentHunk = 0;
-  let reading: SessionRead["kind"] | undefined;
+  let asked: SessionRead | undefined;
+  let posting = false;
   let session: Generator<SessionRead, void, Input>;
   let closed = false;
+  /** Where the last mouse selection began, which a shift-click extends from. */
+  let pickedFrom: number | undefined;
   const collapsed = new Set<string>();
   /** What GitHub was last told about each file. */
   const synced = new Map<string, boolean>();
@@ -88,8 +111,19 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   }
 
   function scrollHunk(e: KeyboardEvent): boolean {
+    if (e.metaKey || e.ctrlKey || e.altKey) return false;
+    const isText = asked?.kind === "regex" || asked?.kind === "comment";
+    if (isText && e.key.length === 1) return false;
     const page = hunkPane.clientHeight - 60;
-    const by = { ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, " ": e.shiftKey ? -page : page }[e.key];
+    const by = {
+      j: 10 * LINE_HEIGHT,
+      k: -10 * LINE_HEIGHT,
+      ArrowDown: 2 * LINE_HEIGHT,
+      ArrowUp: -2 * LINE_HEIGHT,
+      PageDown: page,
+      PageUp: -page,
+      " ": e.shiftKey ? -page : page,
+    }[e.key];
     if (by === undefined) return false;
     hunkPane.scrollBy({ top: by });
     return true;
@@ -141,7 +175,9 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
     if (closed) return;
     if (step.done) return close();
     const read = step.value;
-    reading = read.kind;
+    asked = read;
+    hunkPane.classList.toggle("picking", read.kind === "lines");
+    highlight(read.kind === "comment" ? read.lines : undefined);
     if (read.kind === "done") {
       const left = files.filter((f) => !isViewed(f)).length;
       terminal.print(
@@ -153,12 +189,60 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
     } else if (read.kind === "edit") {
       editHunk(read.hunk);
     } else {
-      terminal.ask(read.prompt);
+      terminal.ask(read.prompt, { multiline: read.kind === "comment" });
     }
     renderTree();
   }
 
+  async function comment(read: Extract<SessionRead, { kind: "comment" }>, text: string) {
+    const anchor = read.hunk && read.lines && anchorOf(read.hunk, read.lines);
+    posting = true;
+    try {
+      const url = await postComment(pr, data.head, current!.path, text, anchor);
+      terminal.print(`Posted ${url}`, "note");
+    } catch (e) {
+      terminal.print(`GitHub did not accept the comment: ${e}`, "error");
+      terminal.ask(read.prompt, { multiline: true });
+      terminal.fill(text);
+      return;
+    } finally {
+      posting = false;
+    }
+    send({ kind: "commented" });
+  }
+
+  function highlight(lines: LineRange | undefined) {
+    for (const row of hunkPane.querySelectorAll<HTMLElement>("[data-index]")) {
+      const index = Number(row.dataset.index);
+      row.classList.toggle("picked", !!lines && index >= lines.from && index <= lines.to);
+    }
+  }
+
+  function pickLines(e: MouseEvent) {
+    if (asked?.kind !== "lines") return;
+    const { hunk } = asked;
+    const indexAt = (event: MouseEvent) => {
+      const row = (event.target as Element).closest?.<HTMLElement>("[data-index]");
+      return row ? Number(row.dataset.index) : undefined;
+    };
+    const at = indexAt(e);
+    if (e.button !== 0 || at === undefined) return;
+    e.preventDefault();
+    if (!e.shiftKey || pickedFrom === undefined) pickedFrom = at;
+    const anchor = pickedFrom;
+    const pick = (to: number) =>
+      terminal.fill(formatLines(hunk, { from: Math.min(anchor, to), to: Math.max(anchor, to) }));
+    const extend = (event: MouseEvent) => {
+      const to = indexAt(event);
+      if (to !== undefined) pick(to);
+    };
+    pick(at);
+    window.addEventListener("mousemove", extend);
+    window.addEventListener("mouseup", () => window.removeEventListener("mousemove", extend), { once: true });
+  }
+
   function jump(path: string) {
+    if (posting) return;
     terminal.interrupt();
     send({ kind: "jump", path });
   }
@@ -175,8 +259,8 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
             title: `Go to hunk ${i + 1}`,
             "aria-label": `Go to hunk ${i + 1}`,
             onclick: () => {
-              if (reading === "command") terminal.submit(`g${i + 1}`);
-              else if (reading === "goto") terminal.submit(String(i + 1));
+              if (asked?.kind === "command") terminal.submit(`g${i + 1}`);
+              else if (asked?.kind === "goto") terminal.submit(String(i + 1));
             },
           }),
         );
@@ -197,6 +281,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
 
   function renderHunkBody(file: FileDiff, hunk: Hunk | undefined) {
     hunkPane.scrollTop = 0;
+    pickedFrom = undefined;
     if (!hunk || hunk.isModeChange) {
       const message = hunk
         ? hunk.lines.join("\n")
@@ -210,17 +295,17 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
     }
     const rows = document.createDocumentFragment();
     rows.append(h("div", { class: "line range" }, h("i"), h("i"), h("code", {}, hunkHeader(hunk))));
-    let oldLine = hunk.oldStart;
-    let newLine = hunk.newStart;
-    for (const line of hunk.lines) {
+    const numbers = lineNumbers(hunk);
+    for (const [index, line] of hunk.lines.entries()) {
+      const { old, new: next } = numbers[index]!;
       const marker = line[0];
       const kind = marker === "+" ? "add" : marker === "-" ? "del" : marker === "\\" ? "meta" : "same";
       rows.append(
         h(
           "div",
-          { class: `line ${kind}` },
-          h("i", {}, kind === "del" || kind === "same" ? String(oldLine++) : ""),
-          h("i", {}, kind === "add" || kind === "same" ? String(newLine++) : ""),
+          { class: `line ${kind}`, "data-index": kind === "meta" ? undefined : String(index) },
+          h("i", {}, String(old ?? "")),
+          h("i", {}, String(next ?? "")),
           h("code", { "data-marker": kind === "meta" ? "" : marker }, line.slice(1)),
         ),
       );
@@ -264,7 +349,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
       }
       post.disabled = true;
       try {
-        const url = await postSuggestion(pr, data.head, current!.path, suggestion);
+        const url = await postComment(pr, data.head, current!.path, suggestion.body, suggestion.anchor);
         terminal.print(`Posted ${url}`, "note");
         if (!closed) finish(true);
       } catch (e) {
@@ -413,6 +498,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   }
 
   window.addEventListener("keydown", onKey);
+  hunkPane.addEventListener("mousedown", pickLines);
   element.addEventListener("mouseup", (e) => {
     const onControl = (e.target as Element).closest("button, textarea, input");
     const inPager = element.classList.contains("paging");

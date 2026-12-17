@@ -613,6 +613,23 @@ p {
   background: var(--del-bg);
 }
 
+.picking .line[data-index],
+.picking .line[data-index] code {
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.picking .line[data-index]:hover {
+  box-shadow: inset 3px 0 var(--dim);
+}
+
+.line.picked,
+.picking .line.picked:hover {
+  background: var(--here);
+  box-shadow: inset 3px 0 var(--blue);
+}
+
 .line.add code::before {
   color: var(--green);
 }
@@ -732,5 +749,28 @@ p {
   background: none;
   color: var(--text);
   font: inherit;
+  resize: none;
+  overflow: hidden;
   caret-color: var(--text);
+}
+
+.update {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 2;
+  max-width: 480px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 10px 10px 14px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+}
+
+.update p {
+  margin-right: 8px;
+  overflow-wrap: anywhere;
 }
