@@ -40,7 +40,7 @@ fn command(program: &Path) -> Command {
     if let Some(home) = std::env::var_os("HOME") {
         cmd.env(
             "XDG_CACHE_HOME",
-            Path::new(&home).join("Library/Caches/dev.archival.patch-review"),
+            Path::new(&home).join("Library/Caches/com.jesseditson.app-review"),
         );
     }
     cmd

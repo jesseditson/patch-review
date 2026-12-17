@@ -24,4 +24,4 @@ git push --follow-tags     # builds, signs, notarizes and publishes the tag as a
 ```
 
 Installed copies look for a newer release at launch and every six hours, and from Check for
-Updates… in the app menu. `scripts/setup-release.mjs` sets the signing secrets, once per repo.
+Updates… in the app menu.

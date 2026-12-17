@@ -33,12 +33,12 @@ jobs:
           for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY \
             APPLE_API_KEY_P8 TAURI_SIGNING_PRIVATE_KEY; do
             if [ -z "${!name}" ]; then
-              echo "::error::The $name secret is not set. Run scripts/setup-release.mjs"
+              echo "::error::The $name secret is not set"
               exit 1
             fi
           done
           if [ -z "$(jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json)" ]; then
-            echo "::error::The updater public key is not set. Run scripts/setup-release.mjs"
+            echo "::error::The updater public key is not set"
             exit 1
           fi
           (umask 077 && printf %s "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8")
