@@ -22,20 +22,26 @@ const DOUBLE = "@@ -1,5 +1,5 @@\n a\n-b\n+B\n c\n-d\n+D\n e";
 /** Feeds answers until they run out and returns the prompt left waiting. */
 function play(files: FileDiff[], answers: (string | Input)[]) {
   const left: string[] = [];
+  const undone: string[] = [];
+  const shown: string[] = [];
+  const printed: string[] = [];
   const session = reviewFiles(files, {
-    fileHeader() {},
-    hunk() {},
-    text() {},
-    error() {},
+    fileHeader: (file) => void shown.push(file.path),
+    hunk: (file, index) => void shown.push(`${file.path} ${index + 1}/${file.hunks.length}`),
+    text: (line) => void printed.push(line),
+    error: (line) => void printed.push(line),
     decided() {},
     left: (file) => void left.push(file.path),
+    undone: (file) => void undone.push(file.path),
   });
   let step = session.next();
   for (const answer of answers) {
     step = session.next(typeof answer === "string" ? { kind: "line", text: answer } : answer);
   }
-  return { read: step.value as SessionRead | undefined, done: step.done, left };
+  return { read: step.value as SessionRead | undefined, done: step.done, left, undone, shown, printed };
 }
+
+const usesOf = (file: FileDiff) => file.hunks.map((h) => h.use);
 
 test("parses the header forms GitHub sends", () => {
   const files = parseDiff(
@@ -161,6 +167,133 @@ test("viewed files are skipped, and jumping to one holds it open", () => {
   assert.equal(read.prompt, "(1/2) Mark this hunk viewed (was: y) [y,n,q,a,d,K,J,g,/,e,p,P,?]? ");
   assert.equal(play(files, [{ kind: "jump", path: "a" }, "n", ""]).left.at(-1), "a");
   assert.equal(isViewed(files[0]!), false);
+});
+
+test("undo steps back through a file's decisions", () => {
+  const files = parseDiff(modified("a", ONE, TWO, DOUBLE));
+  const once = play(files, ["y", "n", "", "u"]);
+  assert.deepEqual(usesOf(files[0]!), ["use", "undecided", "undecided"]);
+  assert.deepEqual(once.shown, ["a", "a 1/3", "a 2/3", "a 3/3", "a 2/3"]);
+  assert.deepEqual(once.undone, ["a"]);
+  assert.deepEqual(once.left, []);
+
+  const again = parseDiff(modified("a", ONE, TWO));
+  const { read } = play(again, ["y", "u"]);
+  assert(read?.kind === "command");
+  assert.equal(read.prompt, "(1/2) Mark this hunk viewed [y,n,q,a,d,K,J,g,/,e,p,P,?]? ");
+  assert.deepEqual(usesOf(again[0]!), ["undecided", "undecided"]);
+});
+
+test("undo returns to the previous file, which is then asked about again", () => {
+  const files = parseDiff(modified("a", ONE, TWO) + modified("b", ONE) + modified("c", ONE));
+  const { left, undone, shown } = play(files, ["y", "y", "y", "u", "u"]);
+  assert.deepEqual(files.map(usesOf), [["use", "undecided"], ["undecided"], ["undecided"]]);
+  assert.deepEqual(undone, ["b", "a"]);
+  assert.deepEqual(left, ["a", "b", "c", "b"]);
+  assert.deepEqual(shown.slice(-4), ["b", "b 1/1", "a", "a 2/2"]);
+
+  const elsewhere = [{ kind: "jump", path: "c" }, "y"] as const;
+  assert.equal(play(files, [...elsewhere]).shown.at(-1), "a 2/2");
+  const round = parseDiff(modified("a", ONE) + modified("b", ONE));
+  assert.equal(play(round, ["y", "u", { kind: "jump", path: "b" }, "y"]).shown.at(-1), "a 1/1");
+});
+
+test("undo takes back everything a or d decided, and nothing else", () => {
+  for (const command of ["a", "d"]) {
+    const files = parseDiff(modified("a", ONE, TWO, DOUBLE) + modified("b", ONE));
+    const { shown } = play(files, ["J", "J", "y", command, "u"]);
+    assert.deepEqual(usesOf(files[0]!), ["undecided", "undecided", "use"]);
+    assert.equal(shown.at(-1), "a 1/3");
+  }
+});
+
+test("undo follows a hunk into the parts it was split into", () => {
+  const files = parseDiff(modified("a", DOUBLE, TWO) + modified("b", ONE));
+  play(files, ["s", "y", "y", "u"]);
+  assert.deepEqual(usesOf(files[0]!), ["use", "undecided", "undecided"]);
+
+  const later = parseDiff(modified("a", TWO, DOUBLE) + modified("b", ONE));
+  play(later, ["y", "s", "y", "u", "u"]);
+  assert.deepEqual(usesOf(later[0]!), ["undecided", "undecided", "undecided"]);
+
+  const decided = parseDiff(modified("a", DOUBLE) + modified("b", ONE));
+  const { shown, undone } = play(decided, ["y", { kind: "jump", path: "a" }, "s", "y", "u", "u"]);
+  assert.deepEqual(usesOf(decided[0]!), ["undecided", "undecided"]);
+  assert.deepEqual(undone, ["a", "a"]);
+  assert.equal(shown.at(-1), "a 1/2");
+});
+
+test("undo works once every file has been gone through", () => {
+  const files = parseDiff(modified("a", ONE) + modified("b", ONE, TWO));
+  const finished = play(files, ["y", "a"]).read;
+  assert.deepEqual(finished, { kind: "done", canUndo: true });
+
+  const again = parseDiff(modified("a", ONE) + modified("b", ONE, TWO));
+  const { read, shown } = play(again, ["y", "a", "u"]);
+  assert.equal(read?.kind, "command");
+  assert.deepEqual(again.map(usesOf), [["use"], ["undecided", "undecided"]]);
+  assert.equal(shown.at(-1), "b 1/2");
+});
+
+test("undo with nothing to take back says so", () => {
+  const files = parseDiff(modified("a", ONE));
+  const { read, printed } = play(files, ["u"]);
+  assert.equal(read?.kind, "command");
+  assert.deepEqual(printed, ["No decision to undo"]);
+
+  restoreDecisions(files[0]!, "VIEWED", []);
+  const finished = play(files, ["u"]);
+  assert.deepEqual(finished.read, { kind: "done", canUndo: false });
+  assert.deepEqual(finished.printed, ["No decision to undo"]);
+});
+
+test("undo is offered only when there is a decision to take back", () => {
+  const files = () => parseDiff(modified("a", ONE, TWO));
+  const offer = (answers: string[]) => {
+    const { read, printed } = play(files(), [...answers, "?"]);
+    assert(read?.kind === "command");
+    return [read.prompt.includes(",u,"), printed.some((line) => line.startsWith("u - "))];
+  };
+  assert.deepEqual(offer([]), [false, false]);
+  assert.deepEqual(offer(["y"]), [true, true]);
+});
+
+test("undoing a comment or suggestion says it is still on GitHub", () => {
+  const commented = parseDiff(modified("a", ONE, TWO));
+  assert.deepEqual(play(commented, ["n", "1", { kind: "commented" }, "u"]).printed, [
+    "Your comment is still on GitHub.",
+  ]);
+  assert.deepEqual(usesOf(commented[0]!), ["undecided", "undecided"]);
+  const suggested = parseDiff(modified("a", ONE, TWO));
+  assert.deepEqual(play(suggested, ["e", { kind: "edited", applied: true }, "u"]).printed, [
+    "Your suggestion is still on GitHub.",
+  ]);
+  assert.deepEqual(usesOf(suggested[0]!), ["undecided", "undecided"]);
+});
+
+test("undo returns a hunk that was decided twice to its first decision", () => {
+  const files = parseDiff(modified("a", ONE, TWO));
+  const { read } = play(files, ["y", "K", "n", "", "u"]);
+  assert(read?.kind === "command");
+  assert.match(read.prompt, /^\(1\/2\) .*\(was: y\)/);
+  assert.deepEqual(usesOf(files[0]!), ["use", "undecided"]);
+});
+
+test("undo passes over decisions that going back to a file already reopened", () => {
+  const files = parseDiff(modified("a", ONE) + modified("b", ONE) + modified("c", ONE));
+  const { shown } = play(files, ["y", "n", "", { kind: "jump", path: "b" }, "u"]);
+  assert.deepEqual(files.map(usesOf), [["undecided"], ["undecided"], ["undecided"]]);
+  assert.equal(shown.at(-1), "a 1/1");
+});
+
+test("undo reopens a file that has no hunks", () => {
+  const files = parseDiff(
+    "diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n" + modified("b", ONE),
+  );
+  const { read } = play(files, ["y", "u"]);
+  assert(read?.kind === "command");
+  assert.equal(read.prompt, "(1/1) Mark binary file viewed [y,n,q,a,d,?]? ");
+  assert.equal(files[0]!.headUse, "undecided");
 });
 
 test("quitting ends the review", () => {

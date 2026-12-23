@@ -1,13 +1,24 @@
-import { type Input, type Output, type Read, VIEW_WORDING, patchFile } from "./add-patch.ts";
+import {
+  type Decision,
+  type Input,
+  NOTHING_TO_UNDO,
+  type Outcome,
+  type Output,
+  type Read,
+  VIEW_WORDING,
+  patchFile,
+} from "./add-patch.ts";
 import { type FileDiff, type Hunk, type Use, splitHunk } from "./diff.ts";
 import type { ViewedState } from "./github.ts";
 
 export interface SessionOutput extends Output {
   /** The session has moved off a file, whose decisions are settled for now. */
   left(file: FileDiff): void;
+  /** A decision about the file was taken back. The file may not be the open one. */
+  undone(file: FileDiff): void;
 }
 
-export type SessionRead = Read | { kind: "done" };
+export type SessionRead = Read | { kind: "done"; canUndo: boolean };
 
 function hashText(text: string): string {
   let a = 0xdeadbeef;
@@ -41,10 +52,19 @@ function setAll(file: FileDiff, use: Use) {
   for (const hunk of file.hunks) hunk.use = use;
 }
 
-/** Asks again about the hunks that were passed over, and only those. */
-function reopen(file: FileDiff) {
+/**
+ * Asks again about the hunks that were passed over, and only those. Returns the decisions that
+ * are left to undo.
+ */
+function reopen(file: FileDiff, decisions: Decision[]): Decision[] {
+  const left = decisions.flatMap((decision) => {
+    if (decision.file !== file) return [decision];
+    const changes = decision.changes.filter(({ hunk }) => (hunk?.use ?? file.headUse) !== "skip");
+    return changes.length ? [{ ...decision, changes }] : [];
+  });
   if (file.headUse === "skip") file.headUse = "undecided";
   for (const hunk of file.hunks) if (hunk.use === "skip") hunk.use = "undecided";
+  return left;
 }
 
 /** Applies GitHub's per-file state and the hunks recorded on this Mac to a fresh diff. */
@@ -77,23 +97,56 @@ export function* reviewFiles(
     const at = files.indexOf(file);
     return [...files.slice(at + 1), ...files.slice(0, at)].find((f) => pending.has(f));
   };
+  let decisions: Decision[] = [];
+  const undo = () => {
+    const decision = decisions.pop();
+    if (!decision) {
+      out.error(NOTHING_TO_UNDO);
+      return;
+    }
+    const { file, changes, posted } = decision;
+    for (const { hunk, was } of changes) {
+      if (hunk) hunk.use = was;
+      else file.headUse = was;
+    }
+    pending.add(file);
+    if (posted) out.text(`Your ${posted} is still on GitHub.`);
+    out.undone(file);
+    return decision;
+  };
+
   let current = files.find((f) => pending.has(f));
+  let undone: Decision | undefined;
+  let isContinued = false;
   for (;;) {
     if (!current) {
-      const reply: Input = yield { kind: "done" };
-      if (reply.kind !== "jump") return;
-      current = files.find((f) => f.path === reply.path);
+      const reply: Input = yield { kind: "done", canUndo: decisions.length > 0 };
+      if (reply.kind === "jump") {
+        current = files.find((f) => f.path === reply.path);
+      } else if (reply.kind === "line" && reply.text.toLowerCase() === "u") {
+        undone = undo();
+        current = undone?.file;
+      } else {
+        return;
+      }
       continue;
     }
     const file: FileDiff = current;
-    reopen(file);
-    const outcome = yield* patchFile(file, VIEW_WORDING, out, isViewed(file));
+    if (!undone) decisions = reopen(file, decisions);
+    const outcome: Outcome = yield* patchFile(file, VIEW_WORDING, out, {
+      revisit: !!undone || isViewed(file),
+      startAt: undone?.changes[0]?.hunk,
+      isContinued,
+      decisions,
+    });
+    undone = outcome.kind === "undo" ? undo() : undefined;
+    isContinued = undone?.file === file;
+    if (isContinued) continue;
     if (isDecided(file)) pending.delete(file);
     out.left(file);
     if (outcome.kind === "quit") return;
-    current =
-      outcome.kind === "jump"
-        ? files.find((f) => f.path === outcome.path)
-        : nextAfter(file);
+    if (undone) current = undone.file;
+    else if (outcome.kind === "jump") current = files.find((f) => f.path === outcome.path);
+    else current = nextAfter(file);
   }
 }

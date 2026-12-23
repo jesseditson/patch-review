@@ -43,6 +43,13 @@ const KIND_MARKS: Record<FileDiff["kind"], string> = {
   modified: "•",
 };
 
+/** What GitHub was last told about a file, and what it last accepted. */
+interface Synced {
+  told: boolean;
+  accepted: boolean;
+  write?: Promise<void>;
+}
+
 export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   const treePane = h("nav", { class: "tree", "aria-label": "Files" });
   const fileBar = h("header", { class: "file-bar" });
@@ -136,8 +143,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
   /** Where the last mouse selection began, which a shift-click extends from. */
   let pickedFrom: number | undefined;
   const collapsed = new Set<string>();
-  /** What GitHub was last told about each file. */
-  const synced = new Map<string, boolean>();
+  const synced = new Map<string, Synced>();
 
   function close() {
     if (closed) return;
@@ -225,17 +231,29 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
 
   /** Marks a file viewed on GitHub once every hunk is, and unmarks it once one is declined. */
   function settle(file: FileDiff) {
-    const viewed = isViewed(file);
-    const wasViewed = synced.get(file.path) ?? false;
-    if (wasViewed ? !isSkipped(file) : !viewed) return;
-    synced.set(file.path, viewed);
-    pr.viewedCount += viewed ? 1 : -1;
-    setViewed(pr, file.path, viewed).catch((e) => {
-      synced.set(file.path, wasViewed);
-      pr.viewedCount += viewed ? -1 : 1;
-      terminal.print(`GitHub did not mark ${file.path} ${viewed ? "viewed" : "unviewed"}: ${e}`, "error");
-      renderTree();
-    });
+    if (isViewed(file)) tellGitHub(file.path, true);
+    else if (isSkipped(file)) tellGitHub(file.path, false);
+  }
+
+  function tellGitHub(path: string, viewed: boolean) {
+    const state = synced.get(path)!;
+    const setTold = (told: boolean) => {
+      if (state.told === told) return false;
+      state.told = told;
+      pr.viewedCount += told ? 1 : -1;
+      return true;
+    };
+    if (!setTold(viewed)) return;
+    const write = setViewed(pr, path, viewed);
+    state.write = write;
+    write.then(
+      () => (state.accepted = viewed),
+      (e) => {
+        if (state.write === write) setTold(state.accepted);
+        terminal.print(`GitHub did not mark ${path} ${viewed ? "viewed" : "unviewed"}: ${e}`, "error");
+        renderTree();
+      },
+    );
   }
 
   function send(input: Input) {
@@ -246,18 +264,21 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
     if (closed) return;
     if (step.done) return close();
     const read = step.value;
+    const wasDone = asked?.kind === "done";
     asked = read;
     hunkPane.classList.toggle("picking", read.kind === "lines");
     highlight(read.kind === "comment" ? read.lines : undefined);
     if (read.kind === "done") {
-      const left = files.filter((f) => !isViewed(f)).length;
-      terminal.print(
-        left ? `${files.length - left} of ${files.length} files viewed.` : `All ${files.length} files viewed.`,
-        "note",
-      );
-      showFinished(left);
-      terminal.ask("Press enter to go back to your pull requests. ");
-      if (!pr.isMerged) openFinish();
+      if (!wasDone) {
+        const left = files.filter((f) => !isViewed(f)).length;
+        terminal.print(
+          left ? `${files.length - left} of ${files.length} files viewed.` : `All ${files.length} files viewed.`,
+          "note",
+        );
+        showFinished(left);
+      }
+      terminal.ask(`Press enter to go back to your pull requests${read.canUndo ? ", or u to undo" : ""}. `);
+      if (!wasDone && !pr.isMerged) openFinish();
     } else if (read.kind === "edit") {
       editHunk(read.hunk);
     } else {
@@ -545,7 +566,8 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
     finishButton.hidden = pr.isMerged;
     for (const file of files) {
       const viewedState = data.viewed.get(file.path) ?? "UNVIEWED";
-      synced.set(file.path, viewedState === "VIEWED");
+      const viewed = viewedState === "VIEWED";
+      synced.set(file.path, { told: viewed, accepted: viewed });
       restoreDecisions(file, viewedState, savedHunks(pr.id, file.path));
       if (isViewed(file)) settle(file);
     }
@@ -575,6 +597,10 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
         renderFileBar(file, currentHunk);
       },
       left: settle,
+      undone(file) {
+        saveHunks(pr.id, file.path, viewedHunkKeys(file));
+        tellGitHub(file.path, isViewed(file));
+      },
     });
     advance(session.next());
   }

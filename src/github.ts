@@ -139,6 +139,8 @@ async function search(q: string, fields: string, first: number, after: string | 
 }
 
 const writes = new Set<Promise<unknown>>();
+/** The newest write for each file, which the next one waits for so that GitHub ends on it. */
+const lastWrites = new Map<string, Promise<unknown>>();
 
 export const viewedWrites = () => Promise.allSettled(writes);
 
@@ -222,12 +224,16 @@ export async function fetchDescription(pr: PullRequest): Promise<string> {
 
 export async function setViewed(pr: PullRequest, path: string, viewed: boolean): Promise<void> {
   const mutation = viewed ? "markFileAsViewed" : "unmarkFileAsViewed";
-  const write = graphql(
-    `mutation($id: ID!, $path: String!) {
-      ${mutation}(input: { pullRequestId: $id, path: $path }) { clientMutationId }
-    }`,
-    { id: pr.id, path },
-  );
+  const send = () =>
+    graphql(
+      `mutation($id: ID!, $path: String!) {
+        ${mutation}(input: { pullRequestId: $id, path: $path }) { clientMutationId }
+      }`,
+      { id: pr.id, path },
+    );
+  const key = `${pr.id} ${path}`;
+  const write = (lastWrites.get(key) ?? Promise.resolve()).then(send, send);
+  lastWrites.set(key, write);
   writes.add(write);
   await write.finally(() => writes.delete(write));
 }

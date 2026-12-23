@@ -55,7 +55,36 @@ export interface Output {
   decided(file: FileDiff): void;
 }
 
-export type Outcome = { kind: "next" } | { kind: "quit" } | { kind: "jump"; path: string };
+export type Outcome =
+  | { kind: "next" }
+  | { kind: "quit" }
+  | { kind: "undo" }
+  | { kind: "jump"; path: string };
+
+/** What one command decided, for u to take back. */
+export interface Decision {
+  file: FileDiff;
+  /** Each hunk it decided and what that was before. Without a hunk, the change is to `headUse`. */
+  changes: { hunk: Hunk | undefined; was: Use }[];
+  /** What it left on GitHub. */
+  posted?: "comment" | "suggestion";
+}
+
+export interface Visit {
+  /**
+   * Opens a file whose hunks are all decided, which git has no way to do, and holds it open
+   * until something is decided again.
+   */
+  revisit?: boolean;
+  /** The hunk to start on, instead of the first undecided one. */
+  startAt?: Hunk;
+  /** The file was open just before, so its header is not repeated. */
+  isContinued?: boolean;
+  /** Collects each decision, and is what makes u available. */
+  decisions?: Decision[];
+}
+
+export const NOTHING_TO_UNDO = "No decision to undo";
 
 const GOTO_PAGE = 20;
 const SUMMARY_HEADER_WIDTH = 20;
@@ -104,15 +133,11 @@ function* askForComment(hunk: Hunk | undefined, out: Output): Generator<Read, Co
   }
 }
 
-/**
- * `revisit` opens a file whose hunks are all decided, which git has no way to do, and holds it
- * open until something is decided again.
- */
 export function* patchFile(
   file: FileDiff,
   wording: Wording,
   out: Output,
-  revisit = false,
+  { revisit = false, startAt, isContinued = false, decisions }: Visit = {},
 ): Generator<Read, Outcome, Input> {
   const { hunks } = file;
   const head = {
@@ -123,9 +148,15 @@ export function* patchFile(
       file.headUse = use;
     },
   };
+  const record = (decided: (Hunk | undefined)[], posted?: Decision["posted"]) =>
+    decisions?.push({
+      file,
+      changes: decided.map((hunk) => ({ hunk, was: (hunk ?? head).use })),
+      posted,
+    });
   let index = Math.max(
     0,
-    hunks.findIndex((h) => h.use === "undecided"),
+    hunks.findIndex((h) => (startAt ? h === startAt : h.use === "undecided")),
   );
   let rendered = -1;
   let usePager = false;
@@ -133,7 +164,7 @@ export function* patchFile(
   let quit = false;
   const inReview = wording.mode === "review";
 
-  out.fileHeader(file);
+  if (!isContinued) out.fileHeader(file);
   for (;;) {
     if (index >= hunks.length) index = 0;
     const hunk = hunks[index];
@@ -169,6 +200,7 @@ export function* patchFile(
       e: !!hunk && !hunk.isModeChange && file.kind !== "deleted",
       p: !!hunk,
       P: !!hunk,
+      u: inReview && !!decisions?.length,
     };
     if (hunk && rendered !== index) {
       out.hunk(file, index, usePager);
@@ -199,20 +231,27 @@ export function* patchFile(
 
     if (command === "y" || command === "n") {
       let use: Use = command === "y" ? "use" : "skip";
+      let posted: Decision["posted"];
       if (inReview && command === "n") {
         const reply = yield* askForComment(hunk, out);
         if (reply.kind === "jump") return reply;
         if (reply.kind === "cancelled") continue;
-        if (reply.kind === "commented") use = "use";
+        if (reply.kind === "commented") {
+          use = "use";
+          posted = "comment";
+        }
       }
+      record([hunk], posted);
       target.use = use;
       holdOpen = false;
       index = nextUndecided < 0 ? hunks.length : nextUndecided;
       out.decided(file);
     } else if (command === "a" || command === "d" || command === "q") {
       const use = command === "a" ? "use" : "skip";
-      const rest = hunks.length ? hunks.slice(index) : [head];
-      for (const later of rest) if (later.use === "undecided") later.use = use;
+      const rest = hunks.length ? hunks.slice(index) : [undefined];
+      const undecided = rest.filter((later) => (later ?? head).use === "undecided");
+      record(undecided.length ? undecided : [hunk]);
+      for (const later of undecided) (later ?? head).use = use;
       index = Math.max(0, hunks.findIndex((h) => h.use === "undecided"));
       holdOpen = false;
       out.decided(file);
@@ -286,6 +325,11 @@ export function* patchFile(
       else {
         const parts = splitHunk(hunk!);
         hunks.splice(index, 1, ...parts);
+        for (const decision of decisions ?? []) {
+          decision.changes = decision.changes.flatMap((change) =>
+            change.hunk === hunk ? parts.map((part) => ({ ...change, hunk: part })) : [change],
+          );
+        }
         out.text(`Split into ${parts.length} hunks.`);
         rendered = -1;
       }
@@ -295,12 +339,16 @@ export function* patchFile(
         const reply: Input = yield { kind: "edit", hunk: hunk! };
         if (reply.kind === "jump") return reply;
         if (reply.kind === "edited" && reply.applied) {
+          record([hunk], "suggestion");
           hunk!.use = "use";
           holdOpen = false;
           index = nextUndecided < 0 ? hunks.length : nextUndecided;
           out.decided(file);
         }
       }
+    } else if (inReview && command === "u") {
+      if (allowed.u) return { kind: "undo" };
+      out.error(NOTHING_TO_UNDO);
     } else if (command === "p") {
       rendered = -1;
       usePager = key === "P";
@@ -321,6 +369,7 @@ export function* patchFile(
         ["e", wording.help.e, allowed.e],
         ["p", "print the current hunk", allowed.p],
         ["P", "print the current hunk using the pager", allowed.P],
+        ["u", "undo the last decision and go back to its hunk", allowed.u],
         ["j", "scroll the hunk down 10 lines, without return", inReview],
         ["k", "scroll the hunk up 10 lines, without return", inReview],
         ["?", "print help", true],
