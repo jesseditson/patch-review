@@ -9,6 +9,8 @@ posts the comment, shift-return adds a line and escape cancels.
 
 Needs the GitHub CLI, signed in (`gh auth login`).
 
+The half-filled circle at the top of either screen picks a theme. System follows macOS.
+
 ```sh
 npm install
 npm run dev     # run with hot reload

@@ -5,11 +5,13 @@ interface State {
   showDone: boolean;
   /** The repositories to list, or none for all of them. */
   repos: string[];
+  /** The id of a theme in theme.ts. */
+  theme: string;
   /** Pull request id, then file path, to the keys of the hunks marked viewed. */
   hunks: Record<string, Record<string, string[]>>;
 }
 
-export const state: State = { hideDrafts: false, showDone: false, repos: [], hunks: {} };
+export const state: State = { hideDrafts: false, showDone: false, repos: [], theme: "system", hunks: {} };
 
 export async function loadState(): Promise<void> {
   const json = await invoke<string | null>("read_state");

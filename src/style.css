@@ -1,9 +1,12 @@
-:root {
+/* Repeated on every theme, so that a swatch does not inherit the page's colors. */
+:root,
+[data-theme] {
   color-scheme: light dark;
   --bg: light-dark(#ffffff, #1b1e24);
   --side: light-dark(#f3f5f8, #22262d);
   --term: light-dark(#f8f9fb, #15181d);
   --line: light-dark(#d9dee6, #343a44);
+  --faint: light-dark(#edf0f4, #262b33);
   --hover: light-dark(#e9edf3, #2b3039);
   --here: light-dark(#d7e5fd, #2c4268);
   --text: light-dark(#1c222b, #dde2ea);
@@ -14,8 +17,17 @@
   --red: light-dark(#b8352b, #f08a80);
   --yellow: light-dark(#a56a00, #e2b34f);
   --purple: light-dark(#7446c2, #b595f2);
+  --primary: light-dark(#2260c9, #3b6fd0);
   --add-bg: light-dark(#e3f6e8, #1d3527);
   --del-bg: light-dark(#fde9e7, #3d2526);
+  --syn-comment: light-dark(#566170, #a7b2c1);
+  --syn-keyword: light-dark(#7446c2, #c4a8f7);
+  --syn-string: light-dark(#0c6272, #7fcfdd);
+  --syn-number: light-dark(#97450a, #f0a871);
+  --syn-function: light-dark(#1f57b8, #93b9fa);
+  --syn-type: light-dark(#7d5000, #e6bd66);
+  --syn-property: light-dark(#38578a, #a9c4e6);
+  --syn-tag: light-dark(#a32c66, #f29bc4);
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 
@@ -182,7 +194,7 @@ p {
 }
 
 .primary {
-  background: light-dark(#2260c9, #3b6fd0);
+  background: var(--primary);
   border-color: transparent;
   color: #fff;
 }
@@ -327,7 +339,7 @@ p {
 .stack + .row,
 .stack + .stack,
 .stack .row + .row {
-  border-top: 1px solid light-dark(#edf0f4, #262b33);
+  border-top: 1px solid var(--faint);
 }
 
 .row:hover,

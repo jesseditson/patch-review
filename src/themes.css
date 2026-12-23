@@ -1,0 +1,157 @@
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+[data-theme="gruvbox-light"] {
+  color-scheme: light;
+  --bg: #fbf1c7;
+  --side: #f2e5bc;
+  --term: #f9f5d7;
+  --line: #d5c4a1;
+  --faint: #ebdbb2;
+  --hover: #ebdbb2;
+  --here: #cfdcc0;
+  --text: #3c3836;
+  --dim: #665c54;
+  --blue: #076678;
+  --cyan: #3a6b4c;
+  --green: #5f5b0a;
+  --red: #9d0006;
+  --yellow: #8a5209;
+  --purple: #8f3f71;
+  --primary: #076678;
+  --add-bg: #e4e9ae;
+  --del-bg: #f8d5b8;
+  --syn-comment: #665c54;
+  --syn-keyword: #9d0006;
+  --syn-string: #5f5b0a;
+  --syn-number: #8f3f71;
+  --syn-function: #346244;
+  --syn-type: #844e08;
+  --syn-property: #076678;
+  --syn-tag: #a33403;
+}
+
+[data-theme="gruvbox-dark"] {
+  color-scheme: dark;
+  --bg: #282828;
+  --side: #32302f;
+  --term: #1d2021;
+  --line: #504945;
+  --faint: #3c3836;
+  --hover: #3c3836;
+  --here: #2b454e;
+  --text: #ebdbb2;
+  --dim: #ad9f8b;
+  --blue: #83a598;
+  --cyan: #8ec07c;
+  --green: #b8bb26;
+  --red: #fb6a55;
+  --yellow: #fabd2f;
+  --purple: #d3869b;
+  --primary: #3d6f7a;
+  --add-bg: #34381b;
+  --del-bg: #462726;
+  --syn-comment: #bbae9b;
+  --syn-keyword: #ff8f7e;
+  --syn-string: #b8bb26;
+  --syn-number: #dd9bae;
+  --syn-function: #8ec07c;
+  --syn-type: #fabd2f;
+  --syn-property: #94b6a9;
+  --syn-tag: #fe9a4a;
+}
+
+[data-theme="dracula"] {
+  color-scheme: dark;
+  --bg: #282a36;
+  --side: #21222c;
+  --term: #1e1f29;
+  --line: #44475a;
+  --faint: #343746;
+  --hover: #343746;
+  --here: #44475a;
+  --text: #f8f8f2;
+  --dim: #a3abcd;
+  --blue: #bd93f9;
+  --cyan: #8be9fd;
+  --green: #50fa7b;
+  --red: #ff7b7b;
+  --yellow: #f1fa8c;
+  --purple: #ff79c6;
+  --primary: #7352c0;
+  --add-bg: #24443a;
+  --del-bg: #502b3a;
+  --syn-comment: #b0b8d8;
+  --syn-keyword: #ff95d3;
+  --syn-string: #f1fa8c;
+  --syn-number: #caa8fb;
+  --syn-function: #50fa7b;
+  --syn-type: #8be9fd;
+  --syn-property: #ffb86c;
+  --syn-tag: #ff95d3;
+}
+
+.syn-comment {
+  color: var(--syn-comment);
+}
+
+.syn-keyword {
+  color: var(--syn-keyword);
+}
+
+.syn-string {
+  color: var(--syn-string);
+}
+
+.syn-number {
+  color: var(--syn-number);
+}
+
+.syn-function {
+  color: var(--syn-function);
+}
+
+.syn-type {
+  color: var(--syn-type);
+}
+
+.syn-property {
+  color: var(--syn-property);
+}
+
+.syn-tag {
+  color: var(--syn-tag);
+}
+
+.menu.themes {
+  width: 200px;
+}
+
+.swatch {
+  display: flex;
+  gap: 3px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+}
+
+.swatch i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--syn-keyword);
+}
+
+.swatch i:nth-child(2) {
+  background: var(--syn-string);
+}
+
+.swatch i:nth-child(3) {
+  background: var(--syn-function);
+}

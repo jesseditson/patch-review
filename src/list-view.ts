@@ -3,6 +3,7 @@ import { type PullRequest, fetchMerged, fetchMergedRepos, fetchOpen } from "./gi
 import { createRepoFilter } from "./repo-filter.ts";
 import { type Stack, groupIntoStacks } from "./stacks.ts";
 import { forgetPullRequests, saveState, state } from "./store.ts";
+import { createThemePicker } from "./theme.ts";
 
 const CACHE_KEY = "open-pull-requests";
 const REFRESH_AFTER_MS = 60_000;
@@ -110,7 +111,7 @@ export function createListView(open: (pr: PullRequest) => void) {
       "header",
       { class: "bar", "data-tauri-drag-region": "" },
       h("h1", { "data-tauri-drag-region": "" }, "Pull requests"),
-      h("div", { class: "bar-actions" }, refreshButton, repoFilter.element, drafts),
+      h("div", { class: "bar-actions" }, refreshButton, createThemePicker(), repoFilter.element, drafts),
     ),
     body,
   );

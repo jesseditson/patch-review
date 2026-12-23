@@ -11,6 +11,7 @@ import {
   postComment,
   setViewed,
 } from "./github.ts";
+import { type Token, highlightHunk } from "./highlight.ts";
 import { type LineRange, anchorOf, formatLines, parseLines } from "./line-comment.ts";
 import {
   type SessionRead,
@@ -23,6 +24,7 @@ import {
 import { saveHunks, savedHunks } from "./store.ts";
 import { newSideLines, suggestionFor } from "./suggestion.ts";
 import { createTerminal } from "./terminal.ts";
+import { createThemePicker } from "./theme.ts";
 import { type TreeDir, buildTree, treeOrder } from "./tree.ts";
 
 const CHEVRON = `<path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
@@ -30,6 +32,8 @@ const CHECK = `<path d="M3.5 8.5l3 3 6-6.5" fill="none" stroke="currentColor" st
 
 /** Matches `.line` in style.css. */
 const LINE_HEIGHT = 20;
+
+const syntax = ({ text, kind }: Token) => (kind ? h("span", { class: `syn-${kind}` }, text) : text);
 
 const KIND_MARKS: Record<FileDiff["kind"], string> = {
   added: "+",
@@ -106,6 +110,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
         { class: "link", type: "button", title: pr.url, onclick: () => void openOnGitHub(pr.url) },
         "Open PR in GitHub",
       ),
+      createThemePicker(() => terminal.focus({ scroll: false })),
       descriptionToggle,
       finishButton,
     ),
@@ -371,6 +376,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
     const rows = document.createDocumentFragment();
     rows.append(h("div", { class: "line range" }, h("i"), h("i"), h("code", {}, hunkHeader(hunk))));
     const numbers = lineNumbers(hunk);
+    const tokens = highlightHunk(file, hunk);
     for (const [index, line] of hunk.lines.entries()) {
       const { old, new: next } = numbers[index]!;
       const marker = line[0];
@@ -381,7 +387,7 @@ export function openReview(pr: PullRequest, onClose: () => void): HTMLElement {
           { class: `line ${kind}`, "data-index": kind === "meta" ? undefined : String(index) },
           h("i", {}, String(old ?? "")),
           h("i", {}, String(next ?? "")),
-          h("code", { "data-marker": kind === "meta" ? "" : marker }, line.slice(1)),
+          h("code", { "data-marker": kind === "meta" ? "" : marker }, ...(tokens ? tokens[index]!.map(syntax) : [line.slice(1)])),
         ),
       );
     }

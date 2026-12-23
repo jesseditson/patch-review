@@ -12,11 +12,13 @@
     "test": "node --test 'test/*.test.ts'"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.13.0"
+    "@tauri-apps/api": "^2.13.0",
+    "prismjs": "^1.30.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
+    "@types/prismjs": "^1.26.6",
     "typescript": "^7.0.2",
     "vite": "^8.4.4"
   }
