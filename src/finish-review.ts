@@ -1,8 +1,10 @@
+import { type Approval, nextApproval } from "./approval.ts";
 import { type Child, h, svg } from "./dom.ts";
 import {
   type MergeInfo,
   type MergeMethod,
   type PullRequest,
+  approve as approveOnGitHub,
   deletableHeadRef,
   deleteRef,
   fetchMergeInfo,
@@ -102,10 +104,12 @@ function preferredMethod(info: MergeInfo): MergeMethod {
   return (["MERGE", "SQUASH", "REBASE"] as const).find((m) => info.allowed[m]) ?? info.defaultMethod;
 }
 
+type PostedApproval = Pick<Approval, "by" | "url">;
+
 type Step =
   | { kind: "choose" }
   | { kind: "reject" }
-  | { kind: "merge"; approval: string }
+  | { kind: "merge"; approval: PostedApproval }
   | { kind: "done"; tone: Tone; title: string; url?: string; merged?: boolean };
 
 /** Approves or requests changes, as a review when the viewer may review and a comment otherwise, then offers to merge. */
@@ -139,7 +143,7 @@ export function createFinishDialog(pr: PullRequest, head: string, leave: () => v
   async function load() {
     clearTimeout(poll);
     try {
-      info = await fetchMergeInfo(pr);
+      info = await fetchMergeInfo(pr, head);
       loadError = "";
       if (!method || !info.allowed[method]) method = preferredMethod(info);
     } catch (e) {
@@ -164,9 +168,7 @@ export function createFinishDialog(pr: PullRequest, head: string, leave: () => v
 
   const approve = () =>
     run(async () => {
-      const asReview = info!.canReview;
-      const url = await finishReview(pr, head, asReview, "APPROVE", asReview ? "" : "Approved.");
-      step = { kind: "merge", approval: url };
+      step = { kind: "merge", approval: await approveOnGitHub(pr, head, info!.canReview) };
       focusKey = "merge";
       info!.mergeState = "UNKNOWN";
       checks = 0;
@@ -242,12 +244,30 @@ export function createFinishDialog(pr: PullRequest, head: string, leave: () => v
     );
   }
 
+  function approvalNote(approval: PostedApproval, isCurrent: boolean): HTMLElement {
+    const text = !isCurrent
+      ? "You approved a different version of these changes."
+      : approval.by === "review"
+        ? "You approved these changes."
+        : "You posted an approval comment.";
+    return h(
+      "p",
+      { class: "approved" },
+      isCurrent && icon("ok"),
+      text,
+      h("button", { class: "link", type: "button", title: approval.url, onclick: () => void openOnGitHub(approval.url) }, "View on GitHub"),
+    );
+  }
+
   function chooseStep(info: MergeInfo): Child[] {
-    const why = info.canReview
-      ? ""
-      : pr.isMine
-        ? "GitHub doesn't let you review your own pull request, so this posts a comment."
-        : "You aren't assigned to this pull request, so this posts a comment instead of a review.";
+    const { approval } = info.prior;
+    const next = nextApproval(info.prior, info.canReview);
+    const why =
+      next.kind !== "comment"
+        ? ""
+        : pr.isMine
+          ? "GitHub doesn't let you review your own pull request, so this posts a comment."
+          : "You aren't assigned to this pull request, so this posts a comment instead of a review.";
     const verdict = (key: string, label: string, detail: string, tone: Tone, onclick: () => void) =>
       h(
         "button",
@@ -255,13 +275,29 @@ export function createFinishDialog(pr: PullRequest, head: string, leave: () => v
         h("strong", {}, icon(tone), label),
         h("span", { class: "dim" }, detail),
       );
+    const approveVerdict = () => {
+      if (next.kind !== "keep") {
+        const detail = {
+          review: "Approve merging these changes.",
+          update: "Update your approval comment to cover these changes.",
+          comment: "Post a comment saying you approve.",
+        }[next.kind];
+        return verdict("approve", "Approve", detail, "ok", () => void approve());
+      }
+      return verdict("approve", "Continue to merge", "Your approval already covers these changes.", "ok", () => {
+        step = { kind: "merge", approval: next.approval };
+        focusKey = "merge";
+        render();
+      });
+    };
     return [
+      approval && approvalNote(approval, approval.isCurrent),
       why && h("p", { class: "dim" }, why),
       unviewed > 0 && h("p", { class: "tone-warn" }, `${plural(unviewed, "file")} still unviewed.`),
       h(
         "div",
         { class: "verdicts" },
-        verdict("approve", "Approve", info.canReview ? "Approve merging these changes." : "Post a comment saying you approve.", "ok", () => void approve()),
+        approveVerdict(),
         verdict(
           "reject",
           "Request changes",
@@ -408,7 +444,7 @@ export function createFinishDialog(pr: PullRequest, head: string, leave: () => v
     ];
   }
 
-  function mergeStep(info: MergeInfo, approval: string): Child[] {
+  function mergeStep(info: MergeInfo, approval: PostedApproval): Child[] {
     const status = mergeStatus(info, pr.repo);
     const controls: Child[] = [];
     if (status.mergeable && confirming) {
@@ -447,13 +483,7 @@ export function createFinishDialog(pr: PullRequest, head: string, leave: () => v
       );
     }
     return [
-      h(
-        "p",
-        { class: "approved" },
-        icon("ok"),
-        info.canReview ? "You approved these changes." : "You posted an approval comment.",
-        h("button", { class: "link", type: "button", title: approval, onclick: () => void openOnGitHub(approval) }, "View on GitHub"),
-      ),
+      approvalNote(approval, true),
       h(
         "div",
         { class: "merge-box" },

@@ -1,4 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
+import {
+  type Approval,
+  type CommentPage,
+  type OpinionatedReview,
+  type PriorVerdict,
+  REVIEW_BODY,
+  approvalComment,
+  findPriorVerdict,
+  nextApproval,
+} from "./approval.ts";
 import type { Anchor } from "./line-comment.ts";
 
 export type ViewedState = "VIEWED" | "UNVIEWED" | "DISMISSED";
@@ -257,6 +267,7 @@ export interface MergeInfo {
   /** What GitHub would fill the commit message with, for the methods that make a commit. */
   message: Record<"MERGE" | "SQUASH", { headline: string; body: string }>;
   unreviewedBelow: StackedPullRequest[];
+  prior: PriorVerdict;
 }
 
 export interface StackedPullRequest {
@@ -313,8 +324,45 @@ export async function unreviewedBelow(pr: PullRequest): Promise<StackedPullReque
   return below.filter((_, i) => !reviewed[i]).map(({ number, title, url }) => ({ number, title, url }));
 }
 
-export async function fetchMergeInfo(pr: PullRequest): Promise<MergeInfo> {
-  const [{ viewer, node }, unreviewed] = await Promise.all([
+const COMMENT_PAGE = "pageInfo { hasPreviousPage startCursor } nodes { id url body createdAt viewerDidAuthor }";
+
+/** What the viewer already decided about `pr`, with approvals judged against the reviewed commit. */
+async function priorVerdict(pr: PullRequest, head: string): Promise<PriorVerdict> {
+  // Queries sent as mutations, so that any error fails the check instead of reading as no approval.
+  const { node } = await mutate<{
+    node: {
+      latestOpinionatedReviews: { nodes: OpinionatedReview[] };
+      repository: { object: { committedDate?: string } | null };
+      comments: CommentPage;
+    };
+  }>(
+    `query($id: ID!, $head: GitObjectID!) {
+      node(id: $id) { ... on PullRequest {
+        latestOpinionatedReviews(first: 100) { nodes { state url viewerDidAuthor commit { oid } } }
+        repository { object(oid: $head) { ... on Commit { committedDate } } }
+        comments(last: 100) { ${COMMENT_PAGE} }
+      } }
+    }`,
+    { id: pr.id, head },
+  );
+  return findPriorVerdict(
+    { oid: head, committedDate: node.repository.object?.committedDate ?? null },
+    node.latestOpinionatedReviews.nodes,
+    node.comments,
+    async (before) => {
+      const older = await mutate<{ node: { comments: CommentPage } }>(
+        `query($id: ID!, $before: String!) {
+          node(id: $id) { ... on PullRequest { comments(last: 100, before: $before) { ${COMMENT_PAGE} } } }
+        }`,
+        { id: pr.id, before },
+      );
+      return older.node.comments;
+    },
+  );
+}
+
+export async function fetchMergeInfo(pr: PullRequest, head: string): Promise<MergeInfo> {
+  const [{ viewer, node }, unreviewed, prior] = await Promise.all([
     graphql<{
       viewer: { login: string };
       node: {
@@ -364,6 +412,7 @@ export async function fetchMergeInfo(pr: PullRequest): Promise<MergeInfo> {
       { id: pr.id },
     ),
     unreviewedBelow(pr),
+    priorVerdict(pr, head),
   ]);
   const { repository: repo } = node;
   const asked = [
@@ -390,6 +439,7 @@ export async function fetchMergeInfo(pr: PullRequest): Promise<MergeInfo> {
       SQUASH: { headline: node.squashHeadline, body: node.squashBody },
     },
     unreviewedBelow: unreviewed,
+    prior,
   };
 }
 
@@ -421,6 +471,31 @@ export async function finishReview(
     { id: pr.id, event: verdict, body: body || null, head },
   );
   return addPullRequestReview.pullRequestReview.url;
+}
+
+async function updateComment(id: string, body: string): Promise<string> {
+  const { updateIssueComment } = await mutate<{ updateIssueComment: { issueComment: { url: string } } }>(
+    `mutation($id: ID!, $body: String!) {
+      updateIssueComment(input: { id: $id, body: $body }) { issueComment { url } }
+    }`,
+    { id, body },
+  );
+  return updateIssueComment.issueComment.url;
+}
+
+/** Approves the reviewed commit unless GitHub already has the viewer's approval of it, and returns the approval. */
+export async function approve(pr: PullRequest, head: string, canReview: boolean): Promise<Pick<Approval, "by" | "url">> {
+  const next = nextApproval(await priorVerdict(pr, head), canReview);
+  switch (next.kind) {
+    case "keep":
+      return next.approval;
+    case "review":
+      return { by: "review", url: await finishReview(pr, head, true, "APPROVE", REVIEW_BODY) };
+    case "update":
+      return { by: "comment", url: await updateComment(next.id, approvalComment(head)) };
+    case "comment":
+      return { by: "comment", url: await finishReview(pr, head, false, "APPROVE", approvalComment(head)) };
+  }
 }
 
 interface AsyncMerge {
